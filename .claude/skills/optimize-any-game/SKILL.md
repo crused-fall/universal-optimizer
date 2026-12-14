@@ -32,7 +32,13 @@ What this skill reaches, and what it doesn't:
 
 ## Your tools
 
-`uo` is this toolkit's CLI (`bin/uo`; the Claude Code plugin puts it on PATH). It builds on `um` from
+Use the workspace launchers (`bin\uo.cmd` and `bin\um.cmd` on Windows) per INSTALL.md.
+Keep the runtime, tools, caches and temporary files here. If this is impractical, explain alternatives
+and wait for the user's choice. Use fresh output names under `runs/`. Live benchmarks default to CPU
+and memory. For frame times import a CSV or explicitly supply a local PresentMon executable and an
+independently verified SHA-256. Never elevate automatically.
+
+`uo` is this toolkit's CLI. It builds on `um` from
 [universal-modder](https://github.com/rehan-remade/universal-modder), which it installs as a dependency;
 use `um` for backups, window control and the modding routes.
 
@@ -47,7 +53,7 @@ use `um` for backups, window control and the modding routes.
 | Prior art | `um kb search "<game>"`, then the community (see Recon) |
 
 `uo bench` needs PresentMon 2.x for frame times (see `uo bench --help`). On Linux/Steam Deck, capture with
-MangoHud (`MANGOHUD_CONFIG=output_folder=/tmp/mh,autostart_log=10,log_duration=60`) and load the CSV with
+MangoHud (`MANGOHUD_CONFIG=output_folder=./runs,autostart_log=10,log_duration=60`) and load the CSV with
 `uo bench --from-csv`.
 
 ## The loop

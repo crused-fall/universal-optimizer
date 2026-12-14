@@ -1,0 +1,28 @@
+@echo off
+rem Caller owns setlocal. Never persist these settings in the user's shell.
+for %%I in ("%~dp0..") do set "UO_ROOT=%%~fI"
+set "UO_LOCAL=%UO_ROOT%\.local"
+set "UV_CACHE_DIR=%UO_LOCAL%\cache"
+set "UV_PYTHON_INSTALL_DIR=%UO_LOCAL%\python"
+set "UV_PYTHON_BIN_DIR=%UO_LOCAL%\bin"
+set "UV_PYTHON_INSTALL_REGISTRY=false"
+set "UV_PROJECT_ENVIRONMENT=%UO_ROOT%\.venv"
+set "UV_MANAGED_PYTHON=1"
+set "UV_NO_CONFIG=1"
+set "UV_NO_PROGRESS=1"
+set "UV_TOOL_DIR=%UO_LOCAL%\tools"
+set "UV_TOOL_BIN_DIR=%UO_LOCAL%\bin"
+set "UV_LINK_MODE=copy"
+set "XDG_CACHE_HOME=%UO_LOCAL%\cache"
+set "XDG_DATA_HOME=%UO_LOCAL%\data"
+set "XDG_CONFIG_HOME=%UO_LOCAL%\config"
+set "UM_HOME=%UO_LOCAL%\um"
+set "UM_KB=%UO_ROOT%\knowledge"
+set "TEMP=%UO_LOCAL%\tmp"
+set "TMP=%TEMP%"
+set "TMPDIR=%TEMP%"
+set "VIRTUAL_ENV="
+set "UV_PYTHON="
+if not exist "%TEMP%\" mkdir "%TEMP%"
+if not exist "%TEMP%\" exit /b 1
+exit /b 0

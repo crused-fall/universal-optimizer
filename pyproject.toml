@@ -7,11 +7,14 @@ license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
     "psutil>=5.9",
-    "universal-modder @ git+https://github.com/rehan-remade/universal-modder",
+    "universal-modder @ git+https://github.com/rehan-remade/universal-modder@a34eae75732d7fd5e7810abde188063e72829525",
 ]
 
 [project.scripts]
 uo = "uo.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
 
 [build-system]
 requires = ["hatchling"]

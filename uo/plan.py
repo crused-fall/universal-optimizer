@@ -273,7 +273,7 @@ def plan(query: str) -> dict:
     try:
         from um.scan import Index, grep_file, scan
     except ImportError:
-        raise SystemExit("uo: plan needs universal-modder: pip install git+https://github.com/rehan-remade/universal-modder")
+        raise SystemExit("uo: plan needs the workspace dependencies. See INSTALL.md.")
     s = scan(query)
     root = Path(s["path"])
     ix = Index(root)

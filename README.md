@@ -6,25 +6,20 @@
 
 Games you play (PC, emulated, console and cloud settings) and games you make (any engine, any language).
 
-[![test](https://github.com/GameRipper665/universal-optimizer/actions/workflows/test.yml/badge.svg)](https://github.com/GameRipper665/universal-optimizer/actions/workflows/test.yml)
+[![test](https://github.com/crused-fall/universal-optimizer/actions/workflows/test.yml/badge.svg)](https://github.com/crused-fall/universal-optimizer/actions/workflows/test.yml)
 ![license: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![agents](https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Antigravity%20%C2%B7%20Cursor-8A2BE2)
 
 </div>
 
-## Install in one message
+## Workspace edition
 
-Paste this into Claude Code, Codex, Grok Build, Antigravity, Cursor or any other coding agent:
-
-```text
-Install https://github.com/GameRipper665/universal-optimizer for yourself by following its INSTALL.md.
-```
-
-Your agent installs the `uo` CLI, registers the skills with itself, asks before fetching PresentMon, and tells
-you what it did. Everything it runs is in [`INSTALL.md`](INSTALL.md). Then just ask:
-
-> My game stutters every few seconds. Find out why and fix it.
+Based on [GameRipper665/universal-optimizer](https://github.com/GameRipper665/universal-optimizer).
+On Windows x64, run `.\bin\setup.cmd` in this checkout, then `.\bin\uo.cmd --help`.
+See [local setup and safety checks](INSTALL.md). Use `.\bin\uo.cmd` and `.\bin\um.cmd` for
+the `uo` and `um` examples below. Live benchmarks default to CPU and memory. Frame times require
+an imported CSV or an explicitly selected and verified PresentMon. Use a fresh filename under `runs/`.
 
 ## What it does
 
@@ -88,8 +83,9 @@ $ uo bench Game.exe --seconds 60 -o after.json
 $ uo compare before.json after.json
 ```
 
-It reports average FPS, 1% and 0.1% lows, p99 frame time, stutters per minute, whether the GPU or the CPU is the
-limit, the busiest thread's load and memory. Changes under 3% are marked as noise.
+These commands measure CPU load, the busiest thread and memory. With [frame capture](INSTALL.md#benchmarks),
+reports also include average FPS, 1% and 0.1% lows, p99 frame time, stutters per minute and an estimate
+of the limiting component. Changes under 3% are marked as noise.
 
 ## Try asking
 
@@ -105,7 +101,7 @@ limit, the busiest thread's load and memory. Changes under 3% are marked as nois
 
 ## Safe by design
 
-- **No bans.** Online games with anti-cheat only get in-game settings, official launch options, documented
+- **Online games.** Online games with anti-cheat only get in-game settings, official launch options, documented
   config and driver/OS settings. No injection, wrappers or patched files, and never an anti-cheat or DRM
   bypass. `uo plan` detects anti-cheat and removes every injection lever on its own.
 - **Undo for everything.** Every file is backed up before it's touched, and the restore path is logged.
@@ -121,8 +117,7 @@ limit, the busiest thread's load and memory. Changes under 3% are marked as nois
 <details>
 <summary><b>Will it get me banned?</b></summary>
 
-Not by following its rules: for games with anti-cheat it only changes what the game and your driver officially
-expose. `uo plan` recognises anti-cheat and online-only games and drops every lever that would inject or patch.
+No tool can guarantee account safety. Check the game rules before changing anything. `uo plan` recognises anti-cheat and online-only games and drops every lever that would inject or patch.
 </details>
 
 <details>
@@ -147,31 +142,6 @@ machine, changes one thing, and keeps it only if it measurably helped.
 The toolkit is free and MIT-licensed, and so are PresentMon, DXVK and the other tools it uses. You only pay for
 your own AI agent. A few tools the guides mention are paid (Lossless Scaling, Superluminal, dotTrace), and
 they're marked as paid.
-</details>
-
-## Install by hand
-
-<details>
-<summary>Per-agent commands, the CLI on its own, PresentMon</summary>
-
-| Agent | Install |
-|---|---|
-| **Claude Code** | `/plugin marketplace add GameRipper665/universal-optimizer`<br>`/plugin install universal-optimizer@universal-optimizer` (add universal-modder's plugin too) |
-| **Grok Build** | reads Claude Code plugins automatically; or `git clone https://github.com/GameRipper665/universal-optimizer ~/.grok/plugins/universal-optimizer` and enable it in `/plugins` |
-| **Antigravity** | `agy plugin install https://github.com/GameRipper665/universal-optimizer` |
-| **Codex** | `codex plugin marketplace add GameRipper665/universal-optimizer`, then `codex plugin add universal-optimizer@universal-optimizer` |
-| **Skills only** (any agent) | `npx skills add https://github.com/GameRipper665/universal-optimizer` |
-| **Anything else** | `git clone https://github.com/GameRipper665/universal-optimizer` and start your agent inside it (`AGENTS.md`) |
-
-The CLI for every agent, with universal-modder's `um` included:
-
-```bash
-uv tool install --with-executables-from universal-modder git+https://github.com/GameRipper665/universal-optimizer
-```
-
-For frame times, put the [PresentMon](https://github.com/GameTechDev/PresentMon/releases) 2.x console exe
-(`PresentMon-<version>-x64.exe`) in `~/.universal-optimizer/tools/` or on PATH. Capturing needs an elevated
-shell. On Linux and Steam Deck, record with MangoHud and load the CSV with `uo bench --from-csv`.
 </details>
 
 ## CLI reference

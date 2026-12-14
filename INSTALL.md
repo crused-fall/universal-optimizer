@@ -1,96 +1,69 @@
-# Installing universal-optimizer (instructions for AI agents)
+# Workspace setup
 
-**You are an AI coding agent and the user sent you this repository so you'd install it for yourself.** Do the
-steps below from start to finish without asking about each one, except where it says *ask*. When you're done,
-tell the user what you installed, where, and how to undo it.
+This fork keeps its Python environment and tools in the checkout. Its Windows x64 bootstrap uses
+the host's Git, PowerShell 7 (pwsh) and Windows shell. Run from a trusted, user-writable checkout
+with no untrusted writers or redirected environment directories. No administrator rights are needed.
+If a prerequisite is missing, stop and present workspace-local options before changing the host.
 
-Repository: `https://github.com/GameRipper665/universal-optimizer` (call it `REPO` below).
-
-## 1. Prerequisites
-- **git.** Required. If it's missing, stop and tell the user how to install it for their OS.
-- **uv** ([docs.astral.sh/uv](https://docs.astral.sh/uv/)). It installs the `uo` CLI and its Python. If it's
-  missing, install it with the official installer and tell the user you did:
-  - Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
-  - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
-
-  Then open a new shell, or add uv's bin folder to PATH for this session, so `uv` resolves.
-
-## 2. Install the `uo` CLI (and `um`, which it depends on)
-```bash
-uv tool install --force --with-executables-from universal-modder "git+REPO"
-```
-This puts `uo` (this toolkit) and `um` ([universal-modder](https://github.com/rehan-remade/universal-modder),
-for backups, window control and engine scans) on PATH. If uv warns that its tool bin folder isn't on PATH, run
-`uv tool update-shell` and tell the user to open a new terminal. Check it with `uo --help`.
-
-## 3. Register the skills with yourself
-Find the section for the agent you are. If several apply, do the first one that matches.
-
-**Claude Code**
-```bash
-claude plugin marketplace add GameRipper665/universal-optimizer
-claude plugin install universal-optimizer@universal-optimizer
-claude plugin marketplace add rehan-remade/universal-modder
-claude plugin install universal-modder@universal-modder
-```
-universal-modder is the companion that the code-level tier uses (reverse-engineering and modding routes). Tell
-the user to restart Claude Code so the skills load.
-
-**Grok Build.** Grok reads Claude Code plugins, so if Claude Code is installed too, do the Claude Code steps.
-Otherwise clone the repo as a Grok plugin:
-```bash
-git clone REPO ~/.grok/plugins/universal-optimizer
-```
-Then tell the user to open `/plugins` and enable it if it isn't already, and to check with `/skills` that
-`optimize-any-game` and `optimize-game-code` are listed. For one session only, Grok can also load it with
-`--plugin-dir <path to a clone>`.
-
-**Antigravity (Google)**
-```bash
-agy plugin install REPO
-```
-This installs the skills (the repo root has the `plugin.json` Antigravity expects). If `agy` isn't available
-(IDE or App only), copy `skills/optimize-any-game` and `skills/optimize-game-code` from a clone into
-`~/.gemini/config/skills/` instead.
-
-**Codex**
-```bash
-codex plugin marketplace add GameRipper665/universal-optimizer
-codex plugin add universal-optimizer@universal-optimizer
+```powershell
+.\bin\setup.cmd
+.\bin\uo.cmd --version
+.\bin\um.cmd --help
+.\bin\test.cmd
 ```
 
-**Cursor, GitHub Copilot, OpenCode, or any other agent.** Clone the repo to `~/.universal-optimizer/repo` (or
-`git -C ~/.universal-optimizer/repo pull` if it's already there). Then copy `skills/optimize-any-game` and
-`skills/optimize-game-code` into the folder your agent loads skills from:
-- your agent's documented user-level skills folder (look it up rather than guessing);
-- `~/.agents/skills/`: a shared user-level folder that Grok Build and several other Agent Skills readers scan;
-- `~/.claude/skills/`: Claude Code.
+Setup downloads a pinned uv wheel from PyPI, checks the wheel and extracted binary against recorded
+SHA-256 values, and uses uv to install CPython 3.12.16 without registry entries or global shims.
+It syncs the editable checkout and test dependencies from uv.lock, including the exact universal-modder
+revision in pyproject.toml. Network access is needed on first setup. A digest failure stops setup.
+Verify any new release against its publisher before changing the pins. Re-run setup after moving the repo
+with a fresh .venv and .local. The launchers never install or update tools on startup.
 
-If your agent has no skills support, tell the user to open their agent inside the clone instead: the repo's
-`AGENTS.md` (and `CLAUDE.md`) gives any agent the same instructions.
+Open the checkout as a project. Use its existing .agents/skills or .claude/skills directly.
+No user-level skill install, startup hook, PATH edit or global plugin is needed.
+The Bash launchers expect an existing workspace-managed .venv/bin/python. The Windows bootstrap
+does not provision a Linux or WSL environment. Ask before arranging alternative platform setup.
 
-## 4. Frame-time capture (Windows, optional; *ask* first)
-`uo bench` needs Intel's PresentMon console app for frame times. Ask the user if they want it. If yes, download
-the console exe from the latest release (the asset named `PresentMon-<version>-x64.exe`, not the `.msi`) into
-`~/.universal-optimizer/tools/`. `uo` looks there automatically.
-```bash
-gh release download --repo GameTechDev/PresentMon --pattern "PresentMon-*-x64.exe" --dir ~/.universal-optimizer/tools
+## Working files and permissions
+
+- .local/ holds uv, managed Python, caches, temporary files, optional tools and UM_HOME including backups.
+  .venv/ contains the isolated Python environment. Keep these directories out of version control.
+- Use runs/ for logs and reports. Names in the guides are examples. Always pick a new filename.
+  On Windows the UM launcher redirects its app data, home and knowledge lookup to the checkout.
+- This isolates project state, not the operating system. Inspecting a game reads external files and
+  process information. Optional modding commands can control windows, write to games, or use services.
+  Do not invoke them as setup steps. Obtain permission for game changes and stop for user choice if
+  a tool needs external installation, persistent external data, or privileges.
+- To retire this environment, keep any needed backups from .local/um and results from runs/ first.
+  Remove only the project .venv and .local directories after confirming those copies are safe.
+
+## Benchmarks
+
+```powershell
+.\bin\uo.cmd bench Game.exe --seconds 60 -o runs\cpu-01.json
+.\bin\uo.cmd bench --from-csv runs\recording.csv -o runs\frames-01.json
 ```
-Without `gh`, take the asset URL from `https://api.github.com/repos/GameTechDev/PresentMon/releases/latest`.
-Tell the user that capturing needs an elevated (administrator) terminal. On Linux/Steam Deck, MangoHud does the
-same job (see `uo bench --help`).
 
-## 5. Verify, then report
-- `uo --help`, `uo plan --help` and `um --help` all work.
-- The two skills are visible to you (`/skills`, a plugin list, or the files in your skills folder).
-- Report in a few lines: what was installed (the uv tool, the plugin or skills and where they live, PresentMon
-  if chosen), whether a restart is needed, and how to try it, e.g. *"My game stutters, find out why"* or
-  *"Profile my Roblox scripts"*.
-- Uninstall: `uv tool uninstall universal-optimizer`, then remove the plugin with the agent's own plugin
-  manager, or delete the copied skill folders and `~/.universal-optimizer`.
+Live frame capture is optional. No executable is auto-discovered or downloaded. If the user opts in,
+obtain the [PresentMon 2.x console](https://github.com/GameTechDev/PresentMon/releases) from Intel's
+project, verify its provenance and place it under .local/tools. Use a SHA-256 verified against a trusted
+release source. Hashing an unknown executable alone does not establish its origin. When provenance or ETW
+permissions are unavailable, import an existing CSV. Do not elevate the toolkit.
 
-## Rules while installing
-- Don't install anything into game folders, edit the registry, change drivers, or run anything as administrator
-  during installation. Those changes happen later, per game, only with the user's OK.
-- Don't change or remove other plugins, skills or MCP servers the user already has.
-- If a step fails, say which one and why. Don't report success for a step that didn't run.
+```powershell
+.\bin\uo.cmd bench Game.exe -o runs\frames-02.json --presentmon .local\tools\PresentMon.exe --presentmon-sha256 <verified-64-hex-digest>
+```
+
+The CSV and JSON are created exclusively. A failed measurement can leave a partial CSV for diagnosis.
+Use a new output name on retry. Keep the checkout private to trusted writers during capture.
+
+## Implementation choices
+
+- [Astral uv](https://docs.astral.sh/uv/configuration/environment/) (MIT or Apache-2.0) already supports
+  managed Python, local cache paths and [locked sync](https://docs.astral.sh/uv/concepts/projects/sync/).
+  The maintained Windows x64 distribution works with the upstream Hatchling project. Reusing uv avoids
+  a custom dependency resolver, a global installer and an unpinned remote PowerShell script.
+- [Intel PresentMon](https://github.com/GameTechDev/PresentMon/blob/main/PresentMon/CommandLine.cpp)
+  (MIT) is the upstream Windows capture backend. Its console supports --output_stdout and named sessions.
+  We reuse those options with Python exclusive file handles and a unique session per run, avoiding a
+  custom ETW collector, deletion of old captures and interruption of other recording sessions.

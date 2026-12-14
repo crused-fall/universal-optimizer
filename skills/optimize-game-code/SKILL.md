@@ -12,6 +12,12 @@ with the same measurement before and after.
 For a shipped game the user only plays, use the **optimize-any-game** skill instead.
 
 ## Your tools
+
+Use the workspace launchers (`bin\uo.cmd` and `bin\um.cmd` on Windows) per INSTALL.md.
+Keep the runtime, tools, caches and temporary files here. If this is impractical, explain alternatives
+and wait for the user's choice. Use fresh output names under `runs/`. Live benchmarks default to CPU
+and memory. For frame times import a CSV or explicitly supply a local PresentMon executable and an
+independently verified SHA-256. Never elevate automatically.
 - `uo plan <project folder>` names the kind of project and its languages, and points to the guide below.
 - The engine's own profiler. It sees inside the frame and is the source of truth: Roblox MicroProfiler and
   Script Profiler, Unity Profiler, Unreal Insights, Godot's profiler, Chrome DevTools, spark/JFR, dotnet-trace,

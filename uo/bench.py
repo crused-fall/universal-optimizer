@@ -5,10 +5,9 @@
     uo bench --from-csv capture.csv -o run.json                   # a PresentMon / CapFrameX / MangoHud capture
     uo compare before.json after.json [--json]
 
-Frame times come from PresentMon 2.x (https://github.com/GameTechDev/PresentMon/releases): put the console exe
-(any PresentMon*.exe) in ~/.universal-optimizer/tools or on PATH, or set PRESENTMON. It uses ETW, so run from an elevated shell (or a user in
-"Performance Log Users"). Without it, bench still records CPU and memory and says so. The raw CSV is kept next
-to the JSON.
+Live capture defaults to CPU and memory. For frame times, explicitly supply the PresentMon 2.x console
+executable inside .local/tools and its independently verified SHA-256. ETW permissions may be required.
+Alternatively import an existing CSV. Choose new output names, existing files are never replaced.
 
 What the numbers mean:
   low1_fps / low01_fps  average FPS of the slowest 1% / 0.1% of frames (what stutter feels like)
@@ -24,20 +23,21 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
-import os
-import shutil
+import math
 import statistics
 import subprocess
 import sys
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 
 FRAME_COLUMNS = ("MsBetweenPresents", "frametime")
 GPU_COLUMNS = ("MsGPUBusy", "msGPUActive")
 NOISE_PCT = 3.0
-TOOLS_DIR = Path.home() / ".universal-optimizer" / "tools"
+WORKSPACE = Path(__file__).resolve().parents[1]
 
 
 def die(msg: str, code: int = 1):
@@ -156,54 +156,81 @@ def sample_process(p, seconds: float, interval: float = 0.5) -> dict:
     return out
 
 
-def presentmon_exe(given: str | None) -> str | None:
-    for c in (given, os.environ.get("PRESENTMON"), shutil.which("PresentMon")):
-        if c and Path(c).is_file():
-            return c
-    for d in [str(TOOLS_DIR), *os.environ.get("PATH", "").split(os.pathsep)]:
-        hits = sorted(Path(d).glob("PresentMon*.exe")) if d and Path(d).is_dir() else []
-        if hits:
-            return str(hits[-1])
-    return None
+def presentmon_exe(given: str | None, digest: str | None) -> Path | None:
+    if given is None and digest is None:
+        return None
+    if not given or not digest:
+        die("supply both --presentmon and --presentmon-sha256")
+    exe = Path(given).resolve()
+    if not exe.is_relative_to(WORKSPACE / ".local" / "tools") or exe.suffix.lower() != ".exe" or not exe.is_file():
+        die("PresentMon must be a local .exe inside the workspace's .local/tools")
+    if hashlib.sha256(exe.read_bytes()).hexdigest() != digest.lower():
+        die("PresentMon SHA-256 mismatch")
+    return exe
+
+
+def capture(p, seconds: float, exe: Path, csv_path: Path, report: dict):
+    # Let Python own the file exclusively. PresentMon gets a handle, never a path to overwrite.
+    command = [str(exe), "--process_id", str(p.pid), "--output_stdout", "--timed", str(math.ceil(seconds)),
+               "--terminate_after_timed", "--no_console_stats", "--session_name", f"uo_{uuid.uuid4().hex}"]
+    with csv_path.open("xb") as stream, subprocess.Popen(command, stdout=stream, cwd=exe.parent) as proc:
+        try:
+            report["process"] = sample_process(p, seconds)
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            report["notes"].append("PresentMon timed out")
+            return
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    if proc.returncode:
+        report["notes"].append(f"PresentMon exited with code {proc.returncode}, check ETW permissions")
+        return
+    try:
+        frames, gpu = read_frames(csv_path.read_text(encoding="utf-8-sig", errors="replace"))
+    except ValueError as exc:
+        report["notes"].append(str(exc))
+    else:
+        report.update(frames=frame_stats(frames, gpu), frames_csv=str(csv_path))
 
 
 def bench(args):
     out = Path(args.out)
+    if out.exists() or out.is_symlink():
+        die(f"output already exists: {out}")
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        die("--seconds must be positive and finite")
     report = dict(label=args.label or out.stem, when=time.strftime("%Y-%m-%d %H:%M:%S"), notes=[])
     if args.from_csv:
+        if args.presentmon or args.presentmon_sha256:
+            die("--from-csv cannot be combined with PresentMon options")
         frames, gpu = read_frames(Path(args.from_csv).read_text(encoding="utf-8", errors="replace"))
         report.update(source=str(args.from_csv), frames=frame_stats(frames, gpu))
     else:
         if not args.target:
             die("give a PID or exe name, or --from-csv")
         p = find_process(args.target)
-        pm, pm_proc, csv_path = presentmon_exe(args.presentmon), None, out.with_suffix(".csv")
-        if pm:
-            csv_path.unlink(missing_ok=True)
-            pm_proc = subprocess.Popen(
-                [pm, "--process_id", str(p.pid), "--output_file", str(csv_path), "--timed", str(int(args.seconds)),
-                 "--terminate_after_timed", "--no_console_stats", "--stop_existing_session", "--session_name", "uo_bench"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        else:
-            report["notes"].append("no PresentMon found: CPU and memory only (see `uo bench --help`)")
+        pm = presentmon_exe(args.presentmon, args.presentmon_sha256)
         print(f"uo: measuring {p.name()} (PID {p.pid}) for {args.seconds:g}s; keep the game in the same scene",
               file=sys.stderr)
-        report["process"] = sample_process(p, args.seconds)
-        if pm_proc:
+        if pm:
+            if out.suffix.lower() == ".csv":
+                die("use a different extension for the JSON output")
             try:
-                _, err = pm_proc.communicate(timeout=30)
-            except subprocess.TimeoutExpired:
-                pm_proc.kill()
-                _, err = pm_proc.communicate()
-            if csv_path.is_file():
-                frames, gpu = read_frames(csv_path.read_text(encoding="utf-8", errors="replace"))
-                report.update(frames=frame_stats(frames, gpu), frames_csv=str(csv_path))
-            else:
-                report["notes"].append("PresentMon wrote no CSV (needs an elevated shell): "
-                                       + (err or "").strip()[-300:])
+                capture(p, args.seconds, pm, out.with_suffix(".csv"), report)
+            except OSError as exc:
+                die(f"capture failed: {exc}")
+        else:
+            report["notes"].append("PresentMon disabled: CPU and memory only")
+            report["process"] = sample_process(p, args.seconds)
     if not report.get("frames"):
         report["notes"].append("no frames captured")
-    out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    try:
+        with out.open("x", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2)
+    except OSError as exc:
+        die(f"cannot create report: {exc}")
     print(format_run(report))
     print(f"-> {out}")
 
@@ -280,7 +307,8 @@ def register(sub):
     p.add_argument("-o", "--out", required=True, help="JSON to write (the PresentMon CSV goes next to it)")
     p.add_argument("--seconds", type=float, default=60)
     p.add_argument("--label", help="name shown by compare (default: the file name)")
-    p.add_argument("--presentmon", help="path to the PresentMon console exe")
+    p.add_argument("--presentmon", help="explicit path to a PresentMon console exe inside .local/tools")
+    p.add_argument("--presentmon-sha256", help="expected SHA-256 from a trusted source")
     p.add_argument("--from-csv", help="read frames from an existing capture instead of measuring")
     p.set_defaults(func=bench)
 

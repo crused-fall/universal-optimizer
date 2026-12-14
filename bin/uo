@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
-# universal-optimizer CLI launcher. Works from a clone, a Claude Code plugin install, or a PATH symlink.
-#   uo bench <pid> -o before.json | uo compare before.json after.json | uo plan "<game>"
-# Uses uv when available (it creates the project's .venv with psutil + universal-modder on first run);
-# otherwise the system python3, which then needs `pip install psutil git+https://github.com/rehan-remade/universal-modder`.
 set -euo pipefail
-SRC="${BASH_SOURCE[0]}"
-while [ -L "$SRC" ]; do
-  DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
-  SRC="$(readlink "$SRC")"
-  [[ "$SRC" != /* ]] && SRC="$DIR/$SRC"
-done
-ROOT="$(cd -P "$(dirname "$SRC")/.." && pwd)"
-if command -v uv >/dev/null 2>&1 && [ -z "${UO_NO_UV:-}" ]; then
-  exec uv run --quiet --project "$ROOT" python -m uo "$@"
+root="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+py="$root/.venv/bin/python"
+if [[ ! -x "$py" ]]; then
+  echo "Missing workspace Python. See INSTALL.md." >&2
+  exit 1
 fi
-PY="$(command -v python3 || command -v python)"
-PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m uo "$@"
+export UM_HOME="$root/.local/um" UM_KB="$root/knowledge" TMPDIR="$root/.local/tmp"
+export XDG_CACHE_HOME="$root/.local/cache" XDG_CONFIG_HOME="$root/.local/config" XDG_DATA_HOME="$root/.local/data"
+mkdir -p "$TMPDIR"
+exec "$py" -I -m uo "$@"
