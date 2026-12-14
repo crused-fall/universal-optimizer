@@ -21,6 +21,72 @@ See [local setup and safety checks](INSTALL.md). Use `.\bin\uo.cmd` and `.\bin\u
 the `uo` and `um` examples below. Live benchmarks default to CPU and memory. Frame times require
 an imported CSV or an explicitly selected and verified PresentMon. Use a fresh filename under `runs/`.
 
+开发与集成请参阅 [核心架构 V1.0](ARCHITECTURE.md)，其中区分现有功能、接口设计与验收范围。
+
+## 第一阶段 · 离线实验
+
+在仓库根目录使用[合成样例](tests/data/replay.json)。无需显卡、游戏或管理员权限。
+
+```powershell
+.\bin\uo.cmd experiment tests/data/replay.json
+.\bin\uo.cmd experiment tests/data/replay.json --simulate
+```
+
+默认只读回放。第二条命令额外模拟内存设置的写入、核验和恢复。两者都只在新建的
+`runs/<实验ID>/` 下保存报告。样例先测 A/A，再按 A/B、B/A 比较六份独立输入。
+两对的合成显示帧率均从 50.0 提升到 66.7 FPS，判定为 `benefit`，`retained` 仍为
+`false`。数据格式、示例输出、失败状态和验收方法见[离线实验说明](docs/experiment.md)。
+
+## 第二阶段 · 分轮采集
+
+已经运行的游戏可按 PID 或唯一进程名分轮记录。每轮只启用一个采集源，默认只观察。
+
+```powershell
+.\bin\uo.cmd record Demo.exe --source presentmon --seconds 60 --rounds 2
+.\bin\uo.cmd record Demo.exe --source capframex --seconds 60 --rounds 2
+```
+
+第二条需要已经开启 MCP 的 CapFrameX 便携版。命令不负责提权、启动游戏或修改设置。
+详见[采集前提、实战观察与玩家确认的反向配对](docs/record.md)。
+
+## 第三阶段 · 单项限帧与恢复
+
+首个适配目标为 Windows x64 下的《绝地潜兵 2》。以下命令只检查待恢复任务、当前游戏配置和 NVIDIA 专属档。
+
+```powershell
+.\bin\uo.cmd settings status
+.\bin\uo.cmd settings inspect game 40
+.\bin\uo.cmd settings inspect nvapi 36
+```
+
+经授权可临时改动一项，结合两组 PresentMon 实测核验，再退出游戏恢复原值。
+操作前请读[权限、验证与中断恢复](docs/settings.md)。本阶段不提供全局写入或长期保留。
+
+## 第四、五阶段 · 决策、画质和 MCP
+
+从本地记录生成单项复测建议，按版本查询兼容证据。截图与运动观察分开评估。MCP 使用标准输入输出，默认只读，无需注册系统服务。
+
+```powershell
+.\bin\uo.cmd decision library --game helldivers2.exe --build 27243501 --driver 621.47 --hardware "RTX 4070 Laptop" --scope mission
+.\bin\uo.cmd decision plan "采集ID" --fps 60 --min-low 30
+.\bin\uo.cmd quality A.png B.png --save
+.\bin\uo.cmd serve
+```
+
+图片路径相对 `runs/`。最后一行供 MCP 客户端启动。升级已有工作区时先运行 `bin\setup.cmd` 同步锁定依赖。
+详见[实测决策、MCP 工具和 G-Assist 协议验证](docs/decision.md)。
+
+## 第六阶段 · 离线图形实验
+
+支持《光与影：33号远征》Steam 构建 23765773。可分开测试 OptiScaler 的超分比例、RCAS 锐化和指定版本的 DLSS 超分库。以下命令只查看本地资源和恢复状态。
+
+```powershell
+.\bin\uo.cmd graphics catalog
+.\bin\uo.cmd graphics status
+```
+
+按[图形实验说明](docs/graphics.md)准备本机资源，用 `graphics lab` 测试工作区副本并自动还原。游戏原目录写入需要单独授权。MCP 只读查询图形实验。
+
 ## 实时性能面板 · Windows
 
 双击 [bin/monitor.cmd](bin/monitor.cmd)，选择进程或输入 PID，选好时长后点「开始采集」。

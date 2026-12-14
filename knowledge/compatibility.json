@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "game": "HELLDIVERS 2",
+      "exe": "helldivers2.exe",
+      "build": "27243501",
+      "driver": "621.47",
+      "hardware": "RTX 4070 Laptop",
+      "date": "2026-12-14",
+      "scope": "mission",
+      "evidence": ["game_cap_40", "nvapi_cap_36", "restore_relaunch"],
+      "limits": ["anti_cheat", "variable_workload", "no_optimization_verdict"],
+      "note": "helldivers-2-limits.md"
+    },
+    {
+      "game": "No Man's Sky",
+      "exe": "NMS.exe",
+      "build": "27085133",
+      "driver": null,
+      "hardware": "RTX 4070 Laptop",
+      "date": "2026-12-14",
+      "scope": "gameplay",
+      "evidence": ["presentmon", "capframex"],
+      "limits": ["passive_only", "unknown_runtime_settings"],
+      "note": "no-mans-sky-passive-capture.md"
+    },
+    {
+      "game": "Clair Obscur: Expedition 33",
+      "exe": "SandFall-Win64-Shipping.exe",
+      "build": "23765773",
+      "driver": "621.47",
+      "hardware": "RTX 4070 Laptop",
+      "date": "2026-12-14",
+      "scope": "menu",
+      "evidence": ["nvapi_dlaa_and_scale_readback", "restore_relaunch"],
+      "limits": ["not_gameplay", "model_activation_unverified", "shared_profile"],
+      "note": "expedition-33-dlss-control.md",
+      "graphics": {
+        "note": "expedition-33-graphics.md",
+        "optiscaler": "0.9.5",
+        "overlay_menu": true,
+        "prior_gameplay": "DLSS SR 58% initialized",
+        "lab_only": ["RCAS 0.30", "SR 310.9.16"],
+        "benefit": "unknown"
+      }
+    }
+  ]
+}

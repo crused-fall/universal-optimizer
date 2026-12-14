@@ -261,6 +261,26 @@ def roblox_client() -> Path | None:
     return max(found, key=lambda p: p.stat().st_mtime).parent if found else None
 
 
+def graphics_files(index):
+    """Extend the bounded game index one level for UE plugin ThirdParty/<arch> DLLs."""
+    base = {f: f.rsplit("/", 1)[-1] for f in index.files}
+    for rel in index.dirs:
+        if not rel.endswith("/binaries/thirdparty"):
+            continue
+        parent = index.path(rel)
+        if not parent.is_dir() or parent.resolve() != parent.absolute():
+            continue
+        for directory in parent.iterdir():
+            if (directory.name.casefold() not in ("win64", "win32", "x64")
+                    or directory.resolve() != directory.absolute() or not directory.is_dir()):
+                continue
+            for path in directory.iterdir():
+                name = path.name.lower()
+                if name in UPSCALERS and path.is_file() and path.resolve() == path.absolute():
+                    base[f"{rel}/{directory.name.lower()}/{name}"] = name
+    return base
+
+
 def plan(query: str) -> dict:
     project = project_kind(Path(query))
     if project:
@@ -289,7 +309,7 @@ def plan(query: str) -> dict:
         found = grep_file(ix.path(rel), list(APIS.values()), limit_mb=200, budget_s=4.0)
         apis |= {name for name, pat in APIS.items() if pat in found}
     no_laa = [e for e in native if exes[e].get("arch") == "x86" and is_large_address_aware(ix.path(e)) is False]
-    base = {f: f.rsplit("/", 1)[-1] for f in ix.files}
+    base = graphics_files(ix)
     upscalers = {f: UPSCALERS[b] for f, b in base.items() if b in UPSCALERS}
     layers = {f: LAYERS[b] for f, b in base.items() if b in LAYERS}
     for f, b in base.items():

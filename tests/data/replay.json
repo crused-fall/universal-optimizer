@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "kind": "plan",
+  "target": {
+    "game": "synthetic",
+    "exe": "Demo.exe",
+    "build": "demo-1",
+    "hardware": "simulated",
+    "driver": "virtual",
+    "power": "AC",
+    "scene": "loop",
+    "resolution": "1920x1080",
+    "fps_cap": null,
+    "frame_generation": true
+  },
+  "capture": {
+    "source": "synthetic",
+    "version": "1",
+    "mode": "offline",
+    "clock": "TimeInMs",
+    "start_ms": 0,
+    "end_ms": 180
+  },
+  "goal": {
+    "basis": "displayed",
+    "allow_frame_generation": true,
+    "min_gain_pct": 5,
+    "min_low1_fps": 45,
+    "max_long_frames": 0,
+    "require_quality": true
+  },
+  "change": {
+    "key": "preset",
+    "before": "A1",
+    "after": "B1"
+  },
+  "rounds": [
+    {
+      "id": "aa1",
+      "arm": "A",
+      "csv": "aa1.csv",
+      "pid": 100,
+      "created_ns": 1000000000,
+      "chain": "0x01",
+      "rows": 9,
+      "evidence": {
+        "readback": "A1",
+        "runtime": "A1",
+        "source": "synthetic",
+        "quality_source": "synthetic",
+        "quality": "pass"
+      }
+    },
+    {
+      "id": "aa2",
+      "arm": "A",
+      "csv": "aa2.csv",
+      "pid": 101,
+      "created_ns": 1000000100,
+      "chain": "0x01",
+      "rows": 9,
+      "evidence": {
+        "readback": "A1",
+        "runtime": "A1",
+        "source": "synthetic",
+        "quality_source": "synthetic",
+        "quality": "pass"
+      }
+    },
+    {
+      "id": "ab1",
+      "arm": "A",
+      "csv": "ab1.csv",
+      "pid": 102,
+      "created_ns": 1000000200,
+      "chain": "0x01",
+      "rows": 9,
+      "evidence": {
+        "readback": "A1",
+        "runtime": "A1",
+        "source": "synthetic",
+        "quality_source": "synthetic",
+        "quality": "pass"
+      }
+    },
+    {
+      "id": "ab2",
+      "arm": "B",
+      "csv": "ab2.csv",
+      "pid": 103,
+      "created_ns": 1000000300,
+      "chain": "0x01",
+      "rows": 12,
+      "evidence": {
+        "readback": "B1",
+        "runtime": "B1",
+        "source": "synthetic",
+        "quality_source": "synthetic",
+        "quality": "pass"
+      }
+    },
+    {
+      "id": "ba1",
+      "arm": "B",
+      "csv": "ba1.csv",
+      "pid": 104,
+      "created_ns": 1000000400,
+      "chain": "0x01",
+      "rows": 12,
+      "evidence": {
+        "readback": "B1",
+        "runtime": "B1",
+        "source": "synthetic",
+        "quality_source": "synthetic",
+        "quality": "pass"
+      }
+    },
+    {
+      "id": "ba2",
+      "arm": "A",
+      "csv": "ba2.csv",
+      "pid": 105,
+      "created_ns": 1000000500,
+      "chain": "0x01",
+      "rows": 9,
+      "evidence": {
+        "readback": "A1",
+        "runtime": "A1",
+        "source": "synthetic",
+        "quality_source": "synthetic",
+        "quality": "pass"
+      }
+    }
+  ]
+}

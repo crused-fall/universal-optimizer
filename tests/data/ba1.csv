@@ -1,0 +1,13 @@
+Application,ProcessID,ProcessCreatedNs,CaptureID,SwapChainAddress,TimeInMs,MsBetweenPresents,MsBetweenDisplayChange,FrameType
+Demo.exe,104,1000000400,ba1,0x01,0,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,15,15,16,Application
+Demo.exe,104,1000000400,ba1,0x01,30,15,14,Application
+Demo.exe,104,1000000400,ba1,0x01,45,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,60,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,75,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,90,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,105,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,120,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,135,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,150,15,15,Application
+Demo.exe,104,1000000400,ba1,0x01,165,15,15,Application

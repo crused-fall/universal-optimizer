@@ -38,6 +38,8 @@ FRAME_COLUMNS = ("MsBetweenPresents", "frametime")
 GPU_COLUMNS = ("MsGPUBusy", "msGPUActive")
 NOISE_PCT = 3.0
 WORKSPACE = Path(__file__).resolve().parents[1]
+PM = WORKSPACE / ".local" / "tools" / "PresentMon-2.6.1-x64.exe"
+SHA256 = "809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a"
 
 
 def die(msg: str, code: int = 1):
@@ -50,7 +52,7 @@ def _num(v) -> float | None:
         f = float(v)
     except (TypeError, ValueError):
         return None
-    return f if f > 0 else None
+    return f if 0 < f < math.inf else None
 
 
 def read_frames(text: str) -> tuple[list[float], list[float]]:
@@ -169,6 +171,11 @@ def presentmon_exe(given: str | None, digest: str | None) -> Path | None:
     return exe
 
 
+def decode_csv(raw: bytes) -> str:
+    # PresentMon 2.6.1 emits UTF-16 with BOM when stdout is redirected on Windows.
+    return raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
+
+
 def capture(p, seconds: float, exe: Path, csv_path: Path, report: dict):
     # Let Python own the file exclusively. PresentMon gets a handle, never a path to overwrite.
     command = [str(exe), "--process_id", str(p.pid), "--output_stdout", "--timed", str(math.ceil(seconds)),
@@ -188,7 +195,7 @@ def capture(p, seconds: float, exe: Path, csv_path: Path, report: dict):
         report["notes"].append(f"PresentMon exited with code {proc.returncode}, check ETW permissions")
         return
     try:
-        frames, gpu = read_frames(csv_path.read_text(encoding="utf-8-sig", errors="replace"))
+        frames, gpu = read_frames(decode_csv(csv_path.read_bytes()))
     except ValueError as exc:
         report["notes"].append(str(exc))
     else:
@@ -205,7 +212,7 @@ def bench(args):
     if args.from_csv:
         if args.presentmon or args.presentmon_sha256:
             die("--from-csv cannot be combined with PresentMon options")
-        frames, gpu = read_frames(Path(args.from_csv).read_text(encoding="utf-8", errors="replace"))
+        frames, gpu = read_frames(decode_csv(Path(args.from_csv).read_bytes()))
         report.update(source=str(args.from_csv), frames=frame_stats(frames, gpu))
     else:
         if not args.target:
@@ -275,13 +282,21 @@ def _get(d: dict, path: str):
     return d
 
 
+def delta(x: float, y: float) -> dict:
+    # Remove floating-point residue before strict comparisons to decimal thresholds.
+    return dict(absolute=round(y - x, 9), change_pct=round((y - x) * 100 / x, 9) if x else None)
+
+
 def compare_runs(a: dict, b: dict) -> list[dict]:
     rows = []
     for path, label, sign in METRICS:
         x, y = _get(a, path), _get(b, path)
         if x is None or y is None:
             continue
-        pct = (y - x) / x * 100 if x else 0.0
+        pct = delta(x, y)["change_pct"]
+        if pct is None:
+            rows.append(dict(metric=label, before=x, after=y, absolute=y - x, change_pct=None, verdict="~"))
+            continue
         verdict = "~" if abs(pct) < NOISE_PCT or not sign else ("better" if pct * sign > 0 else "worse")
         rows.append(dict(metric=label, before=x, after=y, change_pct=round(pct, 1), verdict=verdict))
     return rows
@@ -295,7 +310,8 @@ def compare(args):
         return
     print(f"{a.get('label')} -> {b.get('label')}")
     for r in rows:
-        print(f"  {r['metric']:<24} {r['before']:>9} -> {r['after']:<9} {r['change_pct']:+6.1f}%  {r['verdict']}")
+        change = f"{r['change_pct']:+6.1f}%" if r["change_pct"] is not None else f"{r['absolute']:+g} abs"
+        print(f"  {r['metric']:<24} {r['before']:>9} -> {r['after']:<9} {change}  {r['verdict']}")
     if not rows:
         print("  nothing comparable: both runs need frames or process data")
 

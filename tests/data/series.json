@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "kind": "series",
+  "target": {
+    "game": "Manual demo",
+    "exe": "Demo.exe",
+    "build": "1",
+    "hardware": "test GPU",
+    "driver": "test driver",
+    "power": "AC",
+    "scene": "repeatable route",
+    "resolution": "1920x1080",
+    "fps_cap": null,
+    "frame_generation": false
+  },
+  "goal": {
+    "basis": "submitted",
+    "allow_frame_generation": false,
+    "min_gain_pct": 5,
+    "min_low1_fps": 40,
+    "require_quality": true
+  },
+  "change": {
+    "key": "shadows",
+    "before": "high",
+    "after": "medium"
+  }
+}

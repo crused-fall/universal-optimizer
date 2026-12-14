@@ -1,0 +1,20 @@
+{
+  "manifestVersion": 1,
+  "name": "uo",
+  "version": "1.0.0",
+  "description": "Read verified Universal Optimizer frame statistics from a local recording.",
+  "executable": "plugin.py",
+  "persistent": false,
+  "protocol_version": "2.0",
+  "functions": [
+    {
+      "name": "performance",
+      "description": "Report submitted FPS and 1% low for a recording identifier.",
+      "tags": ["fps", "performance", "recording"],
+      "properties": {
+        "record_id": {"type": "string", "description": "32 lowercase hexadecimal digits from uo record"}
+      },
+      "required": ["record_id"]
+    }
+  ]
+}

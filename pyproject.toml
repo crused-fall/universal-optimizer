@@ -6,6 +6,11 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
+    "mcp==2.3.0",
+    "scikit-image==0.26.0; python_version >= '3.11'",
+    "scikit-image==0.25.2; python_version < '3.11'",
+    "pillow>=10.1",
+    "numpy>=1.24",
     "psutil>=5.9",
     "universal-modder @ git+https://github.com/rehan-remade/universal-modder@a34eae75732d7fd5e7810abde188063e72829525",
 ]

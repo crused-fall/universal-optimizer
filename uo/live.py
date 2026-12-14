@@ -10,10 +10,23 @@ from uo.bench import frame_stats
 WINDOW = 15
 
 
+class CSVLines:
+    """Split the single-line PresentMon dialect without decoding partial UTF-8."""
+
+    def __init__(self):
+        self.pending = b""
+
+    def feed(self, data: bytes):
+        *lines, self.pending = (self.pending + data).split(b"\n")
+        if len(self.pending) > 65536 or any(len(line) > 65536 for line in lines):
+            raise ValueError("PresentMon 数据行过长")
+        return lines
+
+
 class Frames:
     def __init__(self, pid):
         self.pid = pid
-        self.pending = b""
+        self.lines = CSVLines()
         self.fields = None
         self.chains = {}
         self.last = None
@@ -21,10 +34,7 @@ class Frames:
 
     def feed(self, data, now):
         """Pipe boundaries can split UTF-8 characters and CSV rows."""
-        *lines, self.pending = (self.pending + data).split(b"\n")
-        if len(self.pending) > 65536:
-            raise ValueError("PresentMon 数据行过长")
-        for line in lines:
+        for line in self.lines.feed(data):
             row = next(csv.reader([line.decode("utf-8-sig", "replace").strip()]), [])
             if not row:
                 continue

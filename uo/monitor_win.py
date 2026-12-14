@@ -10,10 +10,7 @@ from ctypes import wintypes as w
 
 import psutil
 
-from uo.bench import WORKSPACE, presentmon_exe
-
-PM = WORKSPACE / ".local" / "tools" / "PresentMon-2.6.1-x64.exe"
-SHA256 = "809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a"
+from uo.bench import PM, SHA256, presentmon_exe
 
 
 def has_trace_group():
