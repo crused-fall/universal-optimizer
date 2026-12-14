@@ -57,7 +57,37 @@ permissions are unavailable, import an existing CSV. Do not elevate the toolkit.
 The CSV and JSON are created exclusively. A failed measurement can leave a partial CSV for diagnosis.
 Use a new output name on retry. Keep the checkout private to trusted writers during capture.
 
+## Live panel
+
+On Windows x64, complete setup and put the official [PresentMon 2.6.1 x64 console](https://github.com/GameTechDev/PresentMon/releases/tag/v2.6.1)
+at `.local/tools/PresentMon-2.6.1-x64.exe`. The panel pins this release and digest. It does not search PATH.
+Double-click `bin/monitor.cmd` or run `.\bin\uo.cmd monitor [PID or executable]`.
+Select a running process and a duration, then choose 开始采集. The dropdown lists processes by memory usage.
+
+- Current FPS uses the latest second of frame submissions on the busiest active swap chain.
+  Frame time is the interval between presents in milliseconds, independent of display refresh.
+  The chart and 1% Low cover the last 15 seconds. After 100 samples, the low uses the mean duration
+  of the slowest 1% of frames, as in `uo bench`. Stale readings clear while waiting for new frames.
+- The window repaints every 200 ms. PresentMon buffers rows before writing to a local named pipe,
+  typically about once a second at 60 FPS. CPU and GPU load are sampled every 500 ms independently.
+  CPU covers the whole machine. GPU is physical NVIDIA device 0, otherwise shown as unavailable.
+- Only the pinned PresentMon executable requests elevation when 仅采集器 UAC is checked. The panel
+  uses a unique session and no permanent service. Capture stops on timeout or target exit. Stopping
+  early can require a second UAC prompt. Closing the panel alone leaves the timer in effect.
+- The panel checks for the [Performance Log Users group](https://learn.microsoft.com/en-us/windows/win32/etw/controlling-event-tracing-sessions)
+  in the current login token and unchecks UAC when present. Granting membership is a separate,
+  persistent Windows account permission that affects other programs as well. This project never changes it.
+  [PresentMon guidance](https://github.com/GameTechDev/PresentMon#user-access-denied) recommends signing
+  out and back in after a membership change.
+
 ## Implementation choices
+
+The panel reuses the pinned [PresentMon console](https://github.com/GameTechDev/PresentMon/blob/v2.6.1/README-ConsoleApplication.md)
+and its CSV output via a local-only Windows pipe to avoid polling an exclusively locked file.
+[Tkinter](https://docs.python.org/3/library/tkinter.html) ships with the managed Windows runtime.
+[psutil](https://psutil.readthedocs.io/) (BSD) is already locked. The [NVML API](https://docs.nvidia.com/deploy/nvml-api/)
+ships with the NVIDIA driver and is loaded from System32. These maintained interfaces cover the Windows
+target without a new GUI framework, remote server, driver install or game injection.
 
 - [Astral uv](https://docs.astral.sh/uv/configuration/environment/) (MIT or Apache-2.0) already supports
   managed Python, local cache paths and [locked sync](https://docs.astral.sh/uv/concepts/projects/sync/).

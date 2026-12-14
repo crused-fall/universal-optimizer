@@ -21,6 +21,14 @@ See [local setup and safety checks](INSTALL.md). Use `.\bin\uo.cmd` and `.\bin\u
 the `uo` and `um` examples below. Live benchmarks default to CPU and memory. Frame times require
 an imported CSV or an explicitly selected and verified PresentMon. Use a fresh filename under `runs/`.
 
+## 实时性能面板 · Windows
+
+双击 [bin/monitor.cmd](bin/monitor.cmd)，选择进程或输入 PID，选好时长后点「开始采集」。
+也可用 `.\bin\uo.cmd monitor Game.exe` 预选进程。窗口可置顶。
+
+面板显示当前 FPS、最近 15 秒的帧时间曲线与 1% Low、整机 CPU 和 NVIDIA GPU 0 的占用率。
+只有采集器会按需请求权限。详见[安装与权限说明](INSTALL.md#live-panel)。
+
 ## What it does
 
 No magic switch makes every game twice as fast, and anything that claims to is selling placebo. This does what

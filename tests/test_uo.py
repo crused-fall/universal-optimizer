@@ -113,7 +113,7 @@ def test_skill_copies_match():
 
 
 def test_cli_help():
-    for g in ([], ["plan"], ["bench"], ["compare"], ["proc"]):
+    for g in ([], ["plan"], ["bench"], ["compare"], ["proc"], ["monitor"]):
         r = subprocess.run([sys.executable, "-m", "uo", *g, "--help"], cwd=ROOT, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
 

@@ -7,7 +7,7 @@ import sys
 
 from uo import __doc__ as DOC, __version__
 
-GROUPS = ["plan", "bench", "proc"]
+GROUPS = ["plan", "bench", "proc", "monitor"]
 
 
 def main(argv=None):
