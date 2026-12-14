@@ -15,7 +15,6 @@ import contextlib
 import csv
 import hashlib
 import io
-import json
 import os
 import re
 import sys
@@ -27,10 +26,10 @@ from pathlib import Path
 import psutil
 
 from uo import bench, limits
-from uo.capture import PresentMon, spec_for
+from uo.capture import PresentMon, check_source, spec_for
 from uo.limits import DriverLimit, GameLimit, TARGET, label
 from uo.records import VERSION, dumps
-from uo.replay import CSVImport
+from uo.replay import CSVImport, display_tracking_gap
 
 ADAPTERS = {"game": GameLimit, "nvapi": DriverLimit}
 
@@ -53,15 +52,44 @@ def _safe(path):
 
 def _save(path, data):
     tmp = path.with_name(uuid.uuid4().hex + ".tmp")
-    with tmp.open("xb") as out:
-        out.write(dumps(data).encode())
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(tmp, _safe(path))
+    out = tmp.open("xb")
+    try:
+        with out:
+            out.write(dumps(data).encode())
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, _safe(path))
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _load(path):
-    return json.loads(_safe(path).read_text(encoding="utf-8"))
+    from uo.records import strict_json
+    return strict_json(_safe(path).read_text(encoding="utf-8"))
+
+
+def approval_for(plan, token=None, *, consume=False):
+    """A ticket binds a reviewed plan to this workspace for ten minutes, for one write."""
+    directory = _safe(bench.WORKSPACE.resolve() / "runs" / ".approvals")
+    digest = _digest(dumps(plan).encode())
+    if token is None:
+        directory.mkdir(parents=True, exist_ok=True)
+        token = uuid.uuid4().hex
+        _save(directory / token, dict(plan=digest, issued=time.time_ns()))
+    else:
+        if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+            raise ValueError("stale or invalid approval")
+        path = _safe(directory / token)
+        try:
+            ticket = _load(path)
+            if ticket["plan"] != digest or not 0 <= time.time_ns() - ticket["issued"] < 600_000_000_000:
+                raise ValueError("stale or mismatched approval")
+            if consume:
+                path.unlink()
+        except FileNotFoundError as exc:
+            raise ValueError("stale or consumed approval") from exc
+    return token
 
 
 @contextlib.contextmanager
@@ -107,11 +135,11 @@ def _note(folder, message):
 def _peer(adapter):
     # A second active limiter at or below the candidate would mask the change.
     other = DriverLimit() if adapter.key == "game" else GameLimit()
-    state = other.read(TARGET)
+    state = other.peer() if isinstance(other, GameLimit) else other.read(TARGET)
     return dict(scope=other.key, origin=state["origin"], value=state["value"])
 
 
-def inspect(adapter, fps):
+def inspect(adapter, fps, token=None, *, consume=False):
     state = adapter.snapshot(adapter.key)
     change = dict(key=adapter.key, before=label(state), after=fps)
     errors = adapter.validate(change)
@@ -121,7 +149,8 @@ def inspect(adapter, fps):
     if peer["value"] and peer["value"] <= int(fps):
         raise ValueError("another frame cap would mask this trial")
     plan = dict(target=TARGET, change=change, snapshot=state, peer=peer, mode="temporary")
-    return dict(**plan, fingerprint=_digest(dumps(plan).encode())[:20],
+    return dict(**plan, plan_sha256=_digest(dumps(plan).encode()),
+                fingerprint=approval_for(plan, token, consume=consume),
                 capabilities=adapter.capabilities(TARGET))
 
 
@@ -139,9 +168,9 @@ class Trials:
         if self.marker.exists():
             raise ValueError(f"restore pending trial {self.status()['id']} first")
         limits.closed()
-        plan = inspect(adapter, fps)
-        if approval != plan["fingerprint"]:
-            raise ValueError("missing approval or stale plan")
+        if not approval:
+            raise ValueError("missing approval")
+        plan = inspect(adapter, fps, approval, consume=True)
         trial = uuid.uuid4().hex
         folder = self.root / trial
         folder.mkdir()
@@ -150,12 +179,16 @@ class Trials:
         expected = adapter.expected(snapshot, int(fps))
         if _peer(adapter) != plan["peer"]:
             raise ValueError("other limiter changed during preflight")
-        intent = dict(version=VERSION, kind="limit", id=trial, plan=plan, backup=backup,
+        intent = dict(version=VERSION, kind="limit", id=trial, plan=plan, backup=backup, ownership_required=True,
                       receipt=dict(scope=adapter.key, expected=expected), created_ns=time.time_ns())
         _save(folder / "intent.json", intent)
         _note(folder, f"{plan['change']} backup {backup}, restore with bin\\uo.cmd settings restore {trial}")
         _save(self.marker, dict(status="recovery_required", id=trial,
                                 digest=_digest(dumps(intent).encode())))
+        def committed():
+            _save(folder / "committed.json", dict(id=trial, digest=_digest(dumps(intent).encode())))
+
+        adapter.on_committed = committed
         try:
             receipt = adapter.apply(plan["change"], snapshot)
             if receipt != intent["receipt"]:
@@ -167,6 +200,8 @@ class Trials:
         except BaseException:
             self.restore(trial)
             raise
+        finally:
+            adapter.on_committed = None
 
     def _open(self, trial):
         folder = _safe(self.root / _id(trial))
@@ -217,6 +252,14 @@ class Trials:
         limits.closed()
         before, receipt = intent["plan"]["snapshot"], intent["receipt"]
         current = adapter.read(TARGET)
+        proof = folder / "committed.json"
+        if intent.get("ownership_required") and not adapter.matches(current, before):
+            if not proof.exists() or _load(proof) != dict(id=trial, digest=_digest(dumps(intent).encode())):
+                report = dict(id=trial, status="conflict", reason="write_ownership_unknown",
+                              observed=current, finished_ns=time.time_ns())
+                _save(result_path, report)
+                _note(folder, str(report))
+                return report
         if adapter.matches(current, receipt["expected"]):
             backup = _backup(folder, adapter, current, "before-restore")
             _note(folder, f"restoring {before}, current {current}, backup {backup}")
@@ -242,6 +285,8 @@ class Trials:
                 or reference["scene"] != sample["scene"] or reference["capture"] != sample["capture"]):
             raise ValueError("stale or incomparable observation")
         reasons = []
+        if set(reference["hashes"]) & set(sample["hashes"]):
+            reasons.append("repeated_capture")
         if _peer(adapter) != intent["plan"]["peer"]:
             reasons.append("other_limiter_changed")
         if min(reference["fps"]) < cap * 1.1:
@@ -276,14 +321,16 @@ def _ns(utc):
 
 
 def _observation(root, name):
+    from uo.records import scene_label
     directory = _safe(root / _id(name))
     report = _load(directory / "observation.json")
     identity, spec = report["target"], report["capture"]
     seconds = spec["end_ms"] // 1000 + 1
     if (report["status"] != "completed" or report["kind"] != "observation" or report["id"] != name
-            or report["version"] != VERSION or not report["scene"] or report["scene"] == "unspecified"
+            or type(report["version"]) is not int or report["version"] != VERSION
+            or scene_label(report["scene"]) == "unspecified"
             or identity["exe"].casefold() != TARGET["exe"] or len(report["runs"]) < 2
-            or spec != spec_for(PresentMon.source, PresentMon.version, seconds) or seconds < 12):
+            or spec != spec_for(PresentMon.source, PresentMon.version, seconds, spec["mode"]) or seconds < 12):
         raise ValueError("expected two or more completed timed PresentMon rounds of this game")
     start, end = _ns(report["started"]), _ns(report["finished"])
     if not 0 < identity["created_ns"] <= start < end <= time.time_ns():
@@ -292,22 +339,26 @@ def _observation(root, name):
     hashes, fps, coverage, counts = [], [], [], []
     for r in report["runs"]:
         ident = r["id"]
-        if (not re.fullmatch("pm_[0-9a-f]{32}", ident) or r["csv"] != ident + ".csv"
+        if (r.get("arm") not in ("-", "A") or not re.fullmatch("pm_[0-9a-f]{32}", ident) or r["csv"] != ident + ".csv"
                 or r["raw"] != ident + ".raw.csv" or r["errors"]
                 or any(identity[k] != r[k] for k in ("pid", "created_ns"))
+                or not r["chain"] or r["chain"].casefold() in ("unknown", "unreported")
                 or r["chain"] != report["runs"][0]["chain"]
                 or not previous <= _ns(r["started"]) < _ns(r["finished"]) <= end
                 or _ns(r["finished"]) - _ns(r["started"]) < (seconds - 1) * 10**9):
             raise ValueError("invalid round or process identity")
         previous = _ns(r["finished"])
-        raw_hash = _digest(_safe(directory / r["raw"]).read_bytes())
+        raw = _safe(directory / r["raw"]).read_bytes()
+        raw_hash = _digest(raw)
         if raw_hash != r["raw_sha256"] or raw_hash in hashes:
             raise ValueError("stale or duplicate capture")
+        check_source(raw, identity, spec, r)
         hashes.append(raw_hash)
         data = _safe(directory / r["csv"]).read_bytes()
         measured = CSVImport(TARGET, spec).parse([data], r)
         submitted = measured["metrics"]["submitted"]
-        if not submitted["valid"] or measured["metrics"] != r["metrics"]:
+        if (not submitted["valid"] or measured["metrics"] != r["metrics"]
+                or display_tracking_gap(spec, measured["metrics"])):
             raise ValueError("observation mismatch")
         fps.append(submitted["values"]["avg_fps"])
         coverage.append(submitted["samples"] / measured["selected"])
@@ -317,14 +368,19 @@ def _observation(root, name):
             if 0 <= bucket < len(buckets):
                 buckets[bucket] += 1
         counts.append(buckets)
-    return dict(id=name, scene=report["scene"], capture=spec, pid=identity["pid"],
+    return dict(id=name, scene=scene_label(report["scene"]), capture=spec, pid=identity["pid"],
                 created=identity["created_ns"], start=start, end=end, hashes=hashes, fps=fps,
                 coverage=coverage, per_second=counts)
 
 
-def execute(args):
+def ensure_runs():
     root = _safe(bench.WORKSPACE.resolve() / "runs")
     root.mkdir(exist_ok=True)
+    return _safe(root)
+
+
+def execute(args):
+    root = ensure_runs()
     with _lock(root):
         trials = Trials(root)
         if args.action == "status":
@@ -360,7 +416,7 @@ def register(sub):
         p.add_argument("scope", choices=ADAPTERS)
         p.add_argument("fps", help="30..60")
         if name == "apply":
-            p.add_argument("--approve", required=True, help="fingerprint from the approved inspect result")
+            p.add_argument("--approve", required=True, help="one-use fingerprint from the approved inspect result (10 min)")
     actions.add_parser("restore").add_argument("trial")
     p = actions.add_parser("verify")
     p.add_argument("trial")

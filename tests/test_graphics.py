@@ -81,7 +81,7 @@ def test_workspace_copy_never_modifies_source(lab, monkeypatch):
 
     def check(path, *args):
         assert path.is_relative_to(g._runs())
-        real(path, *args)
+        return real(path, *args)
     monkeypatch.setattr(g, "_publish", check)
     result = g.deploy(lab, g.SWAP, lab=True)
     assert result["status"] == "lab_passed" and result["runtime"] == "not_run"
@@ -177,7 +177,7 @@ def test_partial_publish_failure_recovers(lab, monkeypatch):
     def interrupted(path, *args):
         if path.name == g.PROXY.name:
             raise OSError("disk full")
-        original(path, *args)
+        return original(path, *args)
     monkeypatch.setattr(g, "_publish", interrupted)
     with pytest.raises(OSError, match="disk full"):
         place(lab, "opti58")
@@ -251,8 +251,12 @@ def test_verify_requires_matching_modules_pid_and_evidence(lab, monkeypatch, pro
     modules = set()
     monkeypatch.setattr(g, "_modules", lambda _: modules)
     target = dict(exe=g.EXE, created_ns=identity.created_ns, pid=888)
-    sample = dict(metrics=dict(submitted=dict(valid=True, missing=0, values=dict(avg_fps=42))))
-    monkeypatch.setattr(decision, "_rounds", lambda _: dict(target=target, runs=[sample, sample]))
+    import datetime
+    def sample(second):
+        base = datetime.datetime(2026, 1, 1, 0, 1, second).astimezone()
+        return dict(started=base.isoformat(), finished=(base + datetime.timedelta(seconds=5)).isoformat(),
+                    arm="-", chain="demo", metrics=dict(submitted=dict(valid=True, missing=0, values=dict(avg_fps=42))))
+    monkeypatch.setattr(decision, "_rounds", lambda _: dict(target=target, scene="menu", runs=[sample(0), sample(6)]))
     with pytest.raises(ValueError, match="another process"):
         g.verify(trial, "different")
     target["pid"] = identity.pid

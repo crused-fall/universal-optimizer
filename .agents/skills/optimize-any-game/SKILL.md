@@ -45,8 +45,9 @@ use `um` for backups, window control and the modding routes.
 | Need | Command |
 |---|---|
 | Engine, graphics APIs, 32-bit/LAA, upscalers, installed wrappers, anti-cheat, CPU, ordered levers | `uo plan "<game>"` |
-| Frame times, 1%/0.1% lows, stutters, GPU-vs-CPU bound, CPU, busiest thread, RAM of a running game | `uo bench <pid or exe> -o run.json` |
-| Before/after table that marks noise | `uo compare before.json after.json` |
+| CPU and memory only | `.\bin\uo.cmd bench Game.exe -o runs/cpu.json` |
+| FPS and frame times from the pinned collector | `.\bin\uo.cmd record Game.exe --rounds 2 --scene gameplay` |
+| Before/after table that marks noise | `.\bin\uo.cmd compare runs/base1.json runs/base2.json` |
 | Priority and CPU affinity of a running game (hybrid CPUs, X3D) | `uo proc <pid> ...` |
 | Snapshot config/saves/game files before changing them; undo | `um backup create/diff/restore` |
 | Launch, screenshot, drive input, kill by PID | `um win ...` |
@@ -85,7 +86,20 @@ MangoHud (`MANGOHUD_CONFIG=output_folder=./runs,autostart_log=10,log_duration=60
   once, then measure the second pass), unless shader stutter is the complaint.
 
 ### 3. Baseline
-- `uo bench <exe> --seconds 60 -o base1.json`, then again `-o base2.json`. If the two disagree by more than
+Use the appropriate command below. For comparable bench reports repeat the verified PresentMon command with `-o runs/base2.json`.
+
+```powershell
+# CPU and memory only
+.\bin\uo.cmd bench Game.exe -o runs/cpu.json
+# CPU and frame times with the pinned Windows collector
+.\bin\uo.cmd bench Game.exe --presentmon .local/tools/PresentMon-2.6.1-x64.exe --presentmon-sha256 809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a --strict -o runs/base1.json
+# Import an existing CSV
+.\bin\uo.cmd bench --from-csv runs/capture.csv -o runs/import.json
+# Timed submissions, two independent rounds with separate raw data
+.\bin\uo.cmd record Game.exe --seconds 60 --rounds 2 --scene gameplay
+```
+
+- If the two frame measurements disagree by more than
   ~3%, the scene is not repeatable yet: fix that first.
 - Look at the frames, not just the average: 1% and 0.1% lows and stutters/min are what the player feels.
 

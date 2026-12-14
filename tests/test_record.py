@@ -16,9 +16,9 @@ SPEC = spec_for("PresentMon", "2.6.1", 5)
 CFX = spec_for("CapFrameX", "1.9.2.4", 5)
 
 
-def csv_bytes(ms=20, encoding="utf-16", pid=33, duration=5000):
+def csv_bytes(ms=20, encoding="utf-16", pid=33, duration=5000, origin=200, chain="0x1"):
     rows = ["Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents,MsBetweenDisplayChange"]
-    rows.extend(f"Demo.exe,{pid},0x1,{t},{ms},{ms}" for t in range(200, duration + 200, ms))
+    rows.extend(f"Demo.exe,{pid},{chain},{t},{ms},{ms}" for t in range(origin, duration + origin, ms))
     return ("\r\n".join(rows) + "\r\n").encode(encoding)
 
 
@@ -159,7 +159,12 @@ def test_pid_reuse(tmp_path, monkeypatch):
     assert result["status"] == "failed" and "PID reused" in result["error"]
 
 
-def test_player_series(tmp_path):
+@pytest.mark.parametrize("chain", ["0x1", "switched", "unreported"])
+def test_player_series(tmp_path, monkeypatch, chain):
+    from uo import decision
+    from datetime import datetime, timezone
+    clock = iter(range(100, 500, 6))
+    monkeypatch.setattr(record, "_utc", lambda: datetime.fromtimestamp(next(clock), timezone.utc).isoformat())
     doc = loads((Path(__file__).parent / "data" / "series.json").read_text())
 
     class FakePM(PresentMon):
@@ -169,7 +174,8 @@ def test_player_series(tmp_path):
         def stop_capture(self, session):
             index = len(confirmed)
             raw = self.directory / f"input-{index}.csv"
-            raw.write_bytes(csv_bytes(15 if confirmed[-1] == "B" else 20))
+            address = chain if chain == "unreported" or confirmed[-1] == "B" else "0x1"
+            raw.write_bytes(csv_bytes(15 if confirmed[-1] == "B" else 20, origin=index, chain=address))
             return normalize(self.directory, str(index), *session, raw, presentmon_rows(raw.read_bytes()))
 
     confirmed = []
@@ -179,11 +185,38 @@ def test_player_series(tmp_path):
         value = change["after" if arm == "B" else "before"]
         return dict(source="player", readback=value, runtime=value, quality="pass", quality_source="player")
 
-    result = record.collect(tmp_path, FakePM(tmp_path), DEMO, 5, series=doc, confirm=confirm)
+    directory = tmp_path / "runs" / ("0"*32)
+    directory.mkdir(parents=True)
+    if chain == "0x1":
+        doc["goal"]["max_latency_ms"] = 25
+        feedback = iter(["pass", "14", "LDAT manual"] * 2)
+
+        def answer(prompt):
+            if prompt.startswith("Type"):
+                confirmed.append("AAABBA"[len(confirmed)])
+                return "medium" if confirmed[-1] == "B" else "high"
+            assert confirmed[-1] == "B" and (directory / f"{len(confirmed)}.csv").is_file()
+            return next(feedback)
+
+        monkeypatch.setattr("builtins.input", answer)
+        result = record.collect(directory, FakePM(directory), DEMO, 5, series=doc, track_display=True)
+        for run in result["runs"][3:5]:
+            assert run["evidence"]["latency_round"] == run["id"]
+            assert run["evidence"]["latency_window"] == [run["started"], run["finished"]]
+    else:
+        result = record.collect(directory, FakePM(directory), DEMO, 5, series=doc, confirm=confirm, track_display=True)
     assert "".join(confirmed) == "AAABBA"
     assert result["status"] == "completed"
-    analysis = loads((tmp_path / result["comparison"]).read_text())
-    assert analysis["verdict"]["status"] == "benefit" and not analysis["retained"]
+    analysis = loads((directory / result["comparison"]).read_text())
+    assert not analysis["retained"]
+    assert analysis["verdict"]["status"] == ("benefit" if chain == "0x1" else "insufficient_evidence")
+    assert decision.replay(directory.name)["verdict"] == analysis["verdict"]
+    path = directory / "plan.json"
+    plan = loads(path.read_text())
+    plan["goal"]["min_gain_pct"] = 92
+    path.write_text(json.dumps(plan))
+    with pytest.raises(ValueError, match="plan changed"):
+        decision.replay(directory.name)
 
 
 def test_observation_only(tmp_path, monkeypatch, capsys):

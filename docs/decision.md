@@ -15,9 +15,9 @@
 - 采集 ID 来自 [record](record.md) 输出的 `runs/<ID>/observation.json`。只接受工作区 32 位十六进制目录名。分析重新检查源文件和标准化 CSV 的 SHA-256，核算帧间隔，检查进程、时序、重复内容及交换链。机器负载来自原记录的系统遥测。实际渲染帧率缺少可靠帧类型时保持未知。
 - [兼容索引](../knowledge/compatibility.json)中的每条记录都链接到知识笔记。按游戏名或 EXE 先选目标，再逐项比较构建、驱动、硬件、场景范围。`exact` 仅匹配该个案的已知维度，`partial` 代表信息不全，`different` 列出冲突字段。实战、菜单和纯采集的证据不能混用。查询参数由调用者确认，不能从文件名推定硬件。
 - `learn` 要求已成功核验限帧并恢复。重读原始试验链后在对应工作区目录生成 `finding.json`，重复录入同一结果安全。私有个案在 `local` 单列，保留“收益未知”。不会自动写入公共笔记。
-- 缺少重复测量、未标注场景、混合不同条件、主要指标缺失，或目标超过已知帧帽时，返回 `insufficient_evidence`。两轮都已达到目标就返回 `goal_met`。其他情况下最多给出一项 `candidate`。两轮整卡负载都至少 95% 时优先试渲染比例，1% Low 未达标时可试降低效果质量，其余情况可试阴影。它们是一般性假设，需玩家确认游戏菜单实际提供该项，不能依整卡负载推定瓶颈。
+- 缺少重复测量、未标注场景、混合不同条件、主要指标缺失，或目标超过已知帧帽时，返回 `insufficient_evidence`。只有各轮达到 FPS 与低帧目标，且没有未核实的延迟上限时才返回 `goal_met`。`constraints` 区分基线要求和候选对比要求。其他情况下最多给出一项 `candidate`。两轮整卡负载都至少 95% 时优先试渲染比例，1% Low 未达标时可试降低效果质量，其余情况可试阴影。它们是一般性假设，需玩家确认游戏菜单实际提供该项，不能依整卡负载推定瓶颈。
 - 候选实验门槛取 3%、各轮最高平均 FPS 相对最低值的差距、用户要求三者的最大值。计划包含预期、代价和停止条件。它不能直接写设置。实战中场景变化较大时应另选可复现路线。
-- 准备一个与 [series.json](../tests/data/series.json) 同结构的工作区副本，填入确认过的游戏、场景、画质设置名称和两个具体值。`change.key` 要与建议一致。给 `decision plan` 增加 `--series-template runs/my-series.json` 会生成新的 `runs/<ID>/series.json`。再用 `record --series`，由玩家逐轮操作，按 A/A、A/B、B/A 六轮评估。[实验控制器](experiment.md)仍要求两对收益超过门槛，底线未核实就保留未知。没有可信延迟数据时 `--max-latency` 会阻止收益判定。
+- 准备一个与 [series.json](../tests/data/series.json) 同结构的工作区副本，填入确认过的游戏、场景、画质设置名称和两个具体值。`change.key`、场景、帧帽必须符合基线与建议。只接受可确认的下调方向，生成后变更条件须重新生成。给 `decision plan` 增加 `--series-template runs/my-series.json` 会生成新的 `runs/<ID>/series.json`。再用 `record --series`，由玩家逐轮操作，按 A/A、A/B、B/A 六轮评估。[实验控制器](experiment.md)仍要求两对收益超过门槛，底线未核实就保留未知。没有可信延迟数据时 `--max-latency` 会阻止收益判定。
 
 ## 2. 画质
 
@@ -28,7 +28,7 @@
 
 输入为相对 `runs/` 的本地单帧 PNG/JPEG。每张最多 48 MiB、1200 万像素，按 8 位亮度分析。要求相同分辨率。拒绝重复图、近乎无细节的图、未确认机位或缩略图 SSIM 低于 0.85 的组合。阈值是本项目筛查规则，无法自动确认同机位。只对通过筛查的图报告原分辨率亮度 SSIM 和 Sobel 边缘强度。更高的边缘强度也可能来自噪点或过度锐化。
 
-`--same-view` 由玩家确认场景、机位与曝光。四项观察可填 pass、fail、unknown，拖影和闪烁必须来自运动观察。任一项失败即为 fail，四项均有玩家通过证据才可 pass。静态截图单独只能得到 unknown。保存结果含哈希，无图片内容。将一对结果放入对应离线 B 轮的 `evidence.quality_review` 时，实验控制器重新判定，未知结果不能被普通 pass 标记覆盖。未附详细检查时仍兼容先前玩家反馈格式。
+`--same-view` 由玩家确认场景、机位与曝光。四项观察可填 pass、fail、unknown，拖影和闪烁必须来自运动观察。任一项失败即为 fail，四项均有玩家通过证据才可 pass。静态截图单独只能得到 unknown。保存结果含哈希，无图片内容。非演示详细评审用 `--round-id <B轮ID>` 记录对应轮次，需两张不同的图片摘要和相似度指标。将一对结果放入对应离线 B 轮的 `evidence.quality_review` 时，实验控制器重新判定，未知结果不能被普通 pass 标记覆盖。未附详细检查时仍兼容先前玩家反馈格式。
 
 ## 3. MCP 与权限
 
@@ -55,7 +55,7 @@ MCP 客户端可直接启动工作区 `.venv\Scripts\python.exe`，参数数组�
 | `serve` 的可选启动参数 | 授权范围 |
 |---|---|
 | `--allow-capture PID SECONDS SCENE` | 绑定进程创建时间，12–300 秒每轮 |
-| `--allow-apply SCOPE FPS FINGERPRINT` | 以 `settings inspect` 审核的指纹为准，游戏须关闭 |
+| `--allow-apply SCOPE FPS FINGERPRINT` | 使用 `settings inspect` 的十分钟单次票据 `fingerprint`，游戏须关闭 |
 | `--allow-verify TRIAL BASELINE OBSERVATION` | 复算两组证据并写入该试验验证记录 |
 | `--allow-restore TRIAL` | 仅还原指定试验，CLI 也可用 `settings restore` 恢复 |
 | `--allow-keep TRIAL BASELINE OBSERVATION` | 仅在用户选择长期保留该帧帽后使用，要求退出游戏并重新核验通过，记录 retention.json，保留原快照和撤销能力 |

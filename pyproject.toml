@@ -1,6 +1,6 @@
 [project]
 name = "universal-optimizer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Tools and skills for AI agents that make PC games run faster: frame-time benchmarks, before/after comparisons, engine-aware optimization plans, process tuning."
 readme = "README.md"
 license = "MIT"
@@ -14,6 +14,10 @@ dependencies = [
     "psutil>=5.9",
     "universal-modder @ git+https://github.com/rehan-remade/universal-modder@a34eae75732d7fd5e7810abde188063e72829525",
 ]
+
+[project.urls]
+Repository = "https://github.com/crused-fall/universal-optimizer"
+Upstream = "https://github.com/GameRipper665/universal-optimizer"
 
 [project.scripts]
 uo = "uo.cli:main"
@@ -30,3 +34,10 @@ allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["uo"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"knowledge/compatibility.json" = "uo/_data/knowledge/compatibility.json"
+"tests/data" = "uo/_data/tests/data"
+"integrations/gassist/plugin.py" = "uo/_data/integrations/gassist/plugin.py"
+"integrations/gassist/fetch_sdk.py" = "uo/_data/integrations/gassist/fetch_sdk.py"
+"integrations/gassist/manifest.json" = "uo/_data/integrations/gassist/manifest.json"

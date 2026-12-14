@@ -54,6 +54,9 @@ class Evidence(TypedDict, total=False):
     quality_source: str
     latency_ms: float
     latency_source: str
+    latency_round: str
+    latency_window: list[str]
+    quality_review: dict
     source: str
 
 
@@ -140,6 +143,12 @@ def _strings(record, keys):
         _require(isinstance(record.get(key), str) and record[key].strip(), f"invalid {key}")
 
 
+def scene_label(value):
+    if not isinstance(value, str):
+        raise ValueError("expected scene name")
+    return value.strip() if value.strip().casefold() not in ("", "unspecified") else "unspecified"
+
+
 def validate_plan(plan: Plan):
     _require(isinstance(plan, dict) and plan.get("kind") == "plan"
              and type(plan.get("version")) is int and plan["version"] == VERSION, "unsupported plan")
@@ -187,8 +196,14 @@ def _unique(pairs):
     return obj
 
 
-def loads(text: str) -> Plan | Experiment:
+def strict_json(text):
     obj = json.loads(text, object_pairs_hook=_unique)
+    json.dumps(obj, allow_nan=False)
+    return obj
+
+
+def loads(text: str) -> Plan | Experiment:
+    obj = strict_json(text)
     _require(isinstance(obj, dict) and type(obj.get("version")) is int
              and obj["version"] == VERSION, "unsupported document version")
     if obj.get("kind") == "series":
@@ -196,7 +211,7 @@ def loads(text: str) -> Plan | Experiment:
     elif obj.get("kind") == "observation":
         _strings(obj, "id status")
         _require(isinstance(obj.get("runs"), list) and obj.get("retained") is False
-                 and obj["status"] in ("completed", "cancelled", "failed"), "invalid observation")
+                 and obj["status"] in ("completed", "cancelled", "failed", "running"), "invalid observation")
     elif obj.get("kind") == "experiment":
         _strings(obj, "id mode status")
         _require(obj["mode"] in ("replay", "simulate")
@@ -217,8 +232,6 @@ def loads(text: str) -> Plan | Experiment:
                      and isinstance(result.get("restoration"), dict), "invalid round result")
     else:
         validate_plan(obj)
-    # Also reject non-finite JSON extensions and numeric overflow in unknown fields.
-    json.dumps(obj, allow_nan=False)
     return obj
 
 

@@ -57,6 +57,8 @@ class Limiter:
             raise ValueError("invalid change or stale snapshot")
         expected = self.expected(snapshot, int(change["after"]))
         self.write(snapshot, expected)
+        if getattr(self, "on_committed", None):
+            self.on_committed()
         if self.read(TARGET) != expected:
             raise ValueError("fresh readback mismatch")
         return dict(scope=self.key, expected=expected)
@@ -127,6 +129,12 @@ class GameLimit(Limiter):
     def read(self, target):
         self._target(target)
         return config(self.data())
+
+    def peer(self):
+        data = self.data()
+        if _field(data, b"framerate_limit_enabled", b"true|false")[0] == b"false":
+            return dict(origin="disabled", value=None)
+        return config(data)
 
     def expected(self, snapshot, value):
         data = self.data()

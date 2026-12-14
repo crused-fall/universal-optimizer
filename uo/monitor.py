@@ -28,6 +28,16 @@ def run(args):
     root.mainloop()
 
 
+class PanelEvents(queue.Queue):
+    """Apply backpressure instead of discarding fragments of a CSV stream."""
+
+    def __init__(self):
+        super().__init__(maxsize=128)
+
+    def put(self, event, block=True, timeout=None):
+        super().put((*event, time.monotonic()), block, timeout)
+
+
 class Panel:
     def __init__(self, root, target=None):
         import tkinter as tk
@@ -41,7 +51,8 @@ class Panel:
         root.geometry("820x504")
         root.minsize(760, 476)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.events = queue.Queue()
+        self.events = PanelEvents()
+        self.last_load = None
         self.stop, self.done = threading.Event(), threading.Event()
         self.cpu = self.gpu = None
         self.model = ""
@@ -53,7 +64,7 @@ class Panel:
         self.error = None
         self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
-        self.uac = tk.BooleanVar(value=not backend.has_trace_group())
+        self.uac = tk.BooleanVar(value=False)
         self.pin = tk.BooleanVar(value=False)
         font = ("Microsoft YaHei UI", -13)
         style = ttk.Style(root)
@@ -76,7 +87,7 @@ class Panel:
         self.duration.current(3)
         self.duration.place(relx=1, x=-399, y=60, width=111, height=36)
         for label, var, x, y, action in [
-                ("仅采集器 UAC", self.uac, -281, 64, None),
+                ("单次 UAC", self.uac, -281, 64, None),
                 ("始终置顶", self.pin, -116, 13, lambda: root.attributes("-topmost", self.pin.get()))]:
             box = tk.Checkbutton(root, text=label, font=font, variable=var, command=action, bg=BG, fg=MUTE,
                                  selectcolor=CARD, activeforeground=TEXT, activebackground=BG,
@@ -103,10 +114,7 @@ class Panel:
         if not self.active:
             self.start()
         elif self.started and not self.stopping:
-            from tkinter import messagebox
-            if self.uac.get() and not messagebox.askokcancel(
-                    "结束采集", "提前结束需要再次允许 PresentMon 的 UAC 提示。也可以等待计时结束。", parent=self.root):
-                return
+            self.error = None
             self.stopping = True
             self.action.configure(state="disabled")
             self.stop.set()
@@ -136,8 +144,10 @@ class Panel:
         for widget in (self.target, self.duration, self.auth, self.action):
             widget.configure(state="disabled")
         self.seconds = [25, 60, 300, 900, 1800, 3600][self.duration.current()]
+        elevate = self.uac.get()
+        self.uac.set(False)
         threading.Thread(target=self.backend.stream,
-                         args=(proc.pid, self.seconds, self.uac.get(), self.stop, self.events), daemon=True).start()
+                         args=(proc.pid, self.seconds, elevate, self.stop, self.events), daemon=True).start()
 
     def close(self):
         from tkinter import messagebox
@@ -149,22 +159,27 @@ class Panel:
 
     def tick(self):
         now = time.monotonic()
-        while True:
+        # Keep UI callbacks responsive even when the pipe is continuously active.
+        for _ in range(64):
+            if time.monotonic() - now > .012:
+                break
             try:
-                kind, payload = self.events.get_nowait()
+                kind, payload, received = self.events.get_nowait()
             except queue.Empty:
                 break
             if kind == "load":
+                self.last_load = received
                 self.cpu, self.gpu, self.model = payload
             elif kind == "started":
                 self.started = payload
                 self.action.configure(text="结束采集", bg=GOLD, state="normal")
             elif kind == "stop_failed":
+                self.error = payload
                 self.stopping = False
                 self.action.configure(state="normal")
             elif kind == "data":
                 try:
-                    self.frames.feed(payload, now)
+                    self.frames.feed(payload, received)
                 except ValueError:
                     self.error = "无法解析 PresentMon 数据，请检查版本"
             elif kind == "error":
@@ -184,8 +199,13 @@ class Panel:
             if self.started:
                 self.status = self.error or ("正在结束采集" if self.stopping else
                                              "正在采集" if self.frozen[1] else "等待画面提交")
+        if self.last_load is None or now - self.last_load > 2.0:
+            self.cpu = self.gpu = None
+        backlog = self.events.qsize()
+        if backlog and self.active and not self.error:
+            self.status = f"采集数据处理中，待处理 {backlog} 条"
         self.draw(now)
-        self.root.after(200, self.tick)
+        self.root.after(15 if backlog else 200, self.tick)
 
     def draw(self, now):
         c = self.canvas
@@ -220,7 +240,7 @@ class Panel:
                 c.create_rectangle(x, 219, x+width*value/100, 222, fill=color, outline="")
         card(24, 235, w-24, h-48)
         text(40, 260, "帧时间", 15, TEXT, True)
-        text(102, 261, "ms    /    最近 15 秒", 12)
+        text(102, 261, "ms    /    已冻结，系统负载实时更新" if points and not self.active else "ms    /    最近 15 秒", 12)
         if fps:
             text(w-41, 260, f"最近一帧   {points[-1][1]:.2f} ms", 14, GREEN, True, True)
         left, right, top, bottom = 80, w-44, 289, h-82

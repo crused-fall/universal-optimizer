@@ -6,3 +6,10 @@ __pycache__/
 /runs/
 *.csv
 !tests/data/*.csv
+# Historical CLI example outputs at the repository root
+/before.json
+/after.json
+/base[0-9].json
+/run.json
+/cpu.json
+/import.json

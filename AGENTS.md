@@ -42,7 +42,7 @@ backups and window control, and code-level fixes use its modding routes.
     Roblox client
   - `bench`: frame times via an explicit, verified PresentMon or existing CSV, 1%/0.1% lows, stutters, GPU-vs-CPU bound,
     CPU, busiest thread, memory → JSON; `--from-csv` loads PresentMon/CapFrameX/MangoHud captures
-  - `compare`: before/after table, changes under 3% marked as noise
+  - `compare`: before/after table, changes up to and including 3% marked as noise
   - `proc`: priority and CPU affinity of a running game
 - **`bin/um`** runs universal-modder's CLI from the same environment (`um backup`, `um win`, `um kb`, `um scan`).
 

@@ -5,10 +5,23 @@ thread, and a code patch on a function that takes 0.2 ms of a 30 ms frame is was
 
 ## 1. The first read: `uo bench`
 
-`uo bench <exe> -o run.json` gives, per run:
+Use the workspace launchers. Frame-time metrics require a configured collector or CSV input.
+
+```powershell
+# CPU and memory only
+.\bin\uo.cmd bench Game.exe -o runs/cpu.json
+# CPU and frame times with the pinned Windows collector
+.\bin\uo.cmd bench Game.exe --presentmon .local/tools/PresentMon-2.6.1-x64.exe --presentmon-sha256 809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a --strict -o runs/base1.json
+# Import an existing CSV
+.\bin\uo.cmd bench --from-csv runs/capture.csv -o runs/import.json
+# Timed submissions, two independent rounds with separate raw data
+.\bin\uo.cmd record Game.exe --seconds 60 --rounds 2 --scene gameplay
+```
+
+Read the metrics available for the chosen source.
 - **avg FPS, 1% low, 0.1% low, p99 frame time, stutters/min.** Lows and stutters are what the player feels.
   Two runs with the same average can feel completely different.
-- **`bound`** from PresentMon's `MsGPUBusy` / `MsBetweenPresents`:
+- **`bound`** requires 30 or more paired GPU and frame samples covering at least 80% of frames. Treat it as a clue.
   - `GPU`: the GPU is busy for ~90%+ of each frame. GPU-side levers only: resolution, upscaler, the heavy
     settings (shadows, volumetrics, ray tracing, reflections, AO), GPU cvars.
   - `CPU/engine`: the GPU waits. CPU-side levers: simulation load, draw calls, view distance, API

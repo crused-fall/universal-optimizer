@@ -5,8 +5,9 @@ import re
 import sys
 from pathlib import Path
 
+from uo.resources import WORKSPACE as ROOT
+
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 from fetch_sdk import prepare
 
@@ -20,6 +21,8 @@ sys.path.insert(0, prepare())
 from gassist_sdk import Plugin
 from gassist_sdk.mcp import MCPClient, StdioTransport
 
+# SDK logging is initialized relative to the private temp directory.
+os.chdir(ROOT)
 plugin = Plugin(name="uo", version="1.0.0", description="Read one local recording")
 
 
@@ -28,8 +31,7 @@ def performance(record_id: str):
     """Read submitted FPS and low frame rate for one known recording."""
     if not isinstance(record_id, str) or not re.fullmatch("[a-f0-9]{32}", record_id):
         raise ValueError("invalid recording ID")
-    exe = ROOT / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
-    transport = StdioTransport([str(exe), "-I", "-B", "-m", "uo", "serve"])
+    transport = StdioTransport([sys.executable, "-I", "-B", "-m", "uo", "serve"])
     client = MCPClient(transport=transport, timeout=15)
     try:
         if not client.connect():

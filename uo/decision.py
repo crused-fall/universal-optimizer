@@ -11,13 +11,15 @@ import argparse
 import csv
 import hashlib
 import re
+import time
 import uuid
 
 from uo import bench
+from uo.resources import resource
 from uo.experiment import _local, experiment
 from uo.limits import LIMITS, TARGET
-from uo.records import VERSION, dumps, loads, number
-from uo.replay import CSVImport
+from uo.records import VERSION, dumps, loads, number, scene_label, strict_json
+from uo.replay import CSVImport, display_tracking_gap
 from uo.settings import _id, _load, _ns, _observation, _safe
 
 
@@ -25,21 +27,25 @@ def root():
     return _safe(bench.WORKSPACE.resolve() / "runs")
 
 
+def _match(entry, build, driver, hardware, scope):
+    query = dict(build=build, driver=driver, hardware=hardware, scope=scope)
+    missing = [k for k, v in query.items() if not v or not entry.get(k)]
+    mismatch = [k for k, v in query.items() if v and entry.get(k) and entry[k].casefold() != v.casefold()]
+    return dict(entry, unknown=missing, mismatch=mismatch,
+                match="different" if mismatch else ("partial" if missing else "exact"))
+
+
 def library(game="", build="", driver="", hardware="", scope=""):
     """Match all supplied dimensions independently. Missing evidence cannot be a match."""
-    path = bench.WORKSPACE.resolve() / "knowledge" / "compatibility.json"
-    catalog = _load(path)
+    path = resource("knowledge/compatibility.json")
+    catalog = strict_json(path.read_text(encoding="utf8"))
     if catalog["version"] != VERSION:
         raise ValueError("unsupported compatibility index")
     rows = []
     for entry in catalog["entries"]:
         if game and game.casefold() not in (entry["game"].casefold(), entry["exe"].casefold()):
             continue
-        query = dict(build=build, driver=driver, hardware=hardware, scope=scope)
-        missing = [k for k, v in query.items() if not v or not entry[k]]
-        mismatch = [k for k, v in query.items() if v and entry[k] and entry[k].casefold() != v.casefold()]
-        rows.append(dict(entry, unknown=missing, mismatch=mismatch,
-                         match="different" if mismatch else ("partial" if missing else "exact")))
+        rows.append(_match(entry, build, driver, hardware, scope))
     return dict(version=VERSION, entries=rows)
 
 
@@ -64,6 +70,8 @@ def capabilities(game):
     hd2 = exe.casefold() == TARGET["exe"]
     from uo.graphics import EXE, PROFILES
     return dict(exe=exe, capture=["PresentMon", "CapFrameX"], basis=["submitted", "displayed"],
+                requestable_basis=["submitted", "displayed", "rendered"],
+                basis_limits=dict(rendered="unverified_frame_types", displayed="requires_display_tracking"),
                 supported_limits=["game", "nvapi"] if hd2 else [], allowed_fps=list(LIMITS) if hd2 else [],
                 graphics_profiles=list(PROFILES) if exe.casefold() == EXE.casefold() else [],
                 graphics_policy="local_cli_only" if exe.casefold() == EXE.casefold() else "not_supported",
@@ -74,7 +82,14 @@ def capabilities(game):
 def _rounds(record_id):
     folder = _safe(root() / _id(record_id))
     report = loads(_safe(folder / "observation.json").read_text(encoding="utf8"))
-    if (report["kind"] != "observation" or report["id"] != record_id
+    return validate_observation(folder, report)
+
+
+def validate_observation(folder, report):
+    """Use the same provenance checks before the first verdict and on every replay."""
+    from uo.capture import check_source
+    record_id = folder.name
+    if (report.get("version") != VERSION or report["kind"] != "observation" or report["id"] != record_id
             or report["status"] != "completed" or not report["runs"]):
         raise ValueError("incomplete observation")
     spec, target = report["capture"], report["target"]
@@ -84,27 +99,55 @@ def _rounds(record_id):
     seen = set()
     importer = CSVImport(target, spec)
     previous = _ns(report["started"])
-    if not 0 < target["created_ns"] <= previous or not 0 < target["pid"]:
+    if not 0 < target["created_ns"] <= previous < _ns(report["finished"]) <= time.time_ns() or not 0 < target["pid"]:
         raise ValueError("invalid process")
     for item in report["runs"]:
         if (any(item[k] != target[k] for k in ("pid", "created_ns")) or item["errors"]
                 or not previous <= _ns(item["started"]) < _ns(item["finished"]) <= _ns(report["finished"])
-                or not item["chain"] or item["chain"] != report["runs"][0]["chain"]):
+                or _ns(item["finished"]) - _ns(item["started"]) < spec["end_ms"] * 10**6
+                or not item["chain"]):
             raise ValueError("invalid process, chain or time range")
         previous = _ns(item["finished"])
+        evidence = item["evidence"]
+        if "latency_ms" in evidence and evidence.get("latency_window") != [item["started"], item["finished"]]:
+            raise ValueError("latency evidence outside the recorded window")
         for field, suffix in (("raw", "raw_sha256"), ("csv", "sha256")):
             name = item[field]
             if not re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.raw)?\.(?:csv|json)", name):
                 raise ValueError("invalid frame filename")
             path = _safe(folder / name)
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            if digest != item[suffix] or digest in seen:
+            payload = path.read_bytes()
+            digest = hashlib.sha256(payload).hexdigest()
+            if digest != item.get(suffix) or digest in seen:
                 raise ValueError("checksum mismatch or repeated capture")
             seen.add(digest)
-        result = importer.load(path, item)
+            if field == "raw":
+                check_source(payload, target, spec, item)
+        result = importer.parse([payload], item)
         if result["metrics"] != item["metrics"]:
             raise ValueError("edited summary")
     return report
+
+
+def _gpu_mean(item, spec):
+    load = item.get("load", {})
+    samples = load.get("samples") or []
+    seconds = (spec["end_ms"] - spec["start_ms"]) / 1000
+    delay = load.get("startup_s")
+    error = load.get("uncertainty_s")
+    if (load.get("clock") != "first_frame_midpoint" or not number(error)
+            or not 0 <= error <= min(.5, seconds * .05)
+            or load.get("first_frame_offset_s") != [0, error * 2]
+            or not load.get("device") or not number(delay) or not 0 <= delay <= min(.5, seconds * .05)
+            or not samples or not all(isinstance(x, list) and len(x) == 3 for x in samples)):
+        return None
+    points = [(t, v) for t, _, v in samples if number(t) and number(v) and 0 <= v <= 100
+              and spec["start_ms"] <= t*1000 < spec["end_ms"]]
+    if (len(points) < seconds * 1.6 or any(t >= u or u-t > 1.25 for (t, _), (u, _) in zip(points, points[1:]))
+            or points[-1][0] - points[0][0] < seconds * .7):
+        return None
+    avg = round(sum(v for _, v in points) / len(points), 1)
+    return avg if avg == load.get("nvml_gpu0_pct") else None
 
 
 def analyze(record_id, basis="submitted"):
@@ -114,20 +157,28 @@ def analyze(record_id, basis="submitted"):
     rows = report["runs"]
     samples = [r["metrics"][basis] for r in rows]
     missing = [r["reason"] or "missing_intervals" for r in samples if not r["valid"] or r["missing"]]
+    if any(display_tracking_gap(report["capture"], r["metrics"]) for r in rows):
+        missing.append("incomplete_display_tracking")
     if len(samples) < 2:
         missing.append("need_repeat")
-    if report["scene"] in ("", "unspecified"):
+    if scene_label(report["scene"]) == "unspecified":
         missing.append("unknown_scene")
+    if len({r["chain"] for r in rows}) > 1:
+        missing.append("chain_changed")
+    if any(r["chain"].casefold() in ("unknown", "unreported") for r in rows):
+        missing.append("chain_unreported")
     if any(r.get("arm") not in ("-", "A") for r in rows):
         missing.append("mixed_conditions")
     fps = [s["values"]["avg_fps"] for s in samples]
     spread = None
     if not missing and min(fps) > 0:
         spread = round(100 * (max(fps) / min(fps) - 1), 2)
-    gpu = [r["load"].get("nvml_gpu0_pct") for r in rows]
-    gpu_busy = all(number(v) and 95 <= v <= 100 for v in gpu)
+    gpu = [_gpu_mean(r, report["capture"]) for r in rows]
+    gpu_busy = (len({r.get("load", {}).get("device") for r in rows}) == 1
+                and all(number(v) and 95 <= v <= 100 for v in gpu))
     return dict(version=VERSION, id=record_id, exe=report["target"]["exe"],
-                source=report["capture"]["source"], scene=report["scene"], basis=basis, fps=fps,
+                source=report["capture"]["source"], mode=report["capture"]["mode"],
+                scene=scene_label(report["scene"]), basis=basis, fps=fps,
                 low1=[s["values"]["low1_fps"] for s in samples],
                 p99_ms=[s["values"]["p99_ms"] for s in samples],
                 long_frames=[s["values"]["long_frames"] for s in samples],
@@ -153,16 +204,26 @@ def propose(record_id, fps, min_low=0, basis="submitted", *, build="", driver=""
                 order=["A", "A", "A", "B", "B", "A"], permission="player_only",
                 stop=["runtime_mismatch", "different_scene", "missing_required_evidence", "regression"],
                 reasons=obs["reasons"].copy(), threshold_pct=None)
+    plan["constraints"] = dict(
+        min_fps="unknown" if obs["reasons"] else ("met" if min(obs["fps"]) >= fps else "missed"),
+        min_low1_fps="unknown" if obs["reasons"] else ("met" if min(obs["low1"]) >= min_low else "missed"),
+        max_latency_ms="unknown" if max_latency_ms is not None else "not_requested",
+        require_quality="candidate_only" if require_quality else "not_requested",
+        min_gain_pct="candidate_only")
     if obs["reasons"]:
         return plan
     plan["threshold_pct"] = max(bench.NOISE_PCT, obs["spread_pct"], min_gain_pct)
-    if min(obs["fps"]) >= fps and min(obs["low1"]) >= min_low:
-        plan.update(status="goal_met", reasons=["no_change_needed"])
-        return plan
-    if cap is not None and fps > cap:
+    plan["cap"] = cap
+    if cap is not None and (fps > cap or max(obs["fps"]) > cap * 1.03):
         plan.update(reasons=["frame_cap_confounds_target"])
         return plan
-    # A testable hypothesis, never infer a CPU bottleneck from low board utilization.
+    if min(obs["fps"]) >= fps and min(obs["low1"]) >= min_low:
+        if max_latency_ms is not None:
+            plan.update(reasons=["unknown_latency"], fps_goal_met=True)
+        else:
+            plan.update(status="goal_met", reasons=["no_change_needed"], fps_goal_met=True,
+                        candidate_only_constraints=["require_quality", "min_gain_pct"])
+        return plan
     if obs["load_hint"] == "high_device_load":
         key, effect, cost = "render_scale", "reduce_pixel_work", "possible_detail_loss"
     elif min(obs["low1"]) < min_low:
@@ -191,12 +252,35 @@ def series(proposal, template):
             or change["key"] != proposal["change"]["key"]
             or change["before"] == "confirm_current" or change["after"] == "one_step_lower"):
         raise ValueError("expected a matching game, option and concrete player-confirmed values")
+    if obs.get("scene", target["scene"]).strip() != target["scene"].strip():
+        raise ValueError("scene differs from baseline")
+    cap = target.get("fps_cap")
+    if ((cap is not None and proposal["goal"]["min_fps"] > cap)
+            or proposal.get("cap") is not None and cap != proposal["cap"]):
+        raise ValueError("incompatible frame cap")
+    levels = ["off", "very low", "low", "medium", "high", "very high", "ultra", "extreme"]
+    a, b = (change[k].strip().lower().rstrip("%") for k in ("before", "after"))
+    if a in levels and b in levels:
+        lower = levels.index(b) < levels.index(a)
+    else:
+        try:
+            lower = 0 <= float(b) < float(a) < float("inf")
+        except ValueError:
+            lower = False
+    if not lower:
+        raise ValueError("expected a recognized reduction in quality or scale")
     goal = dict(proposal["goal"], min_gain_pct=proposal["threshold_pct"],
                 allow_frame_generation=template["goal"]["allow_frame_generation"])
     if target["frame_generation"] and not goal["allow_frame_generation"]:
         raise ValueError("incompatible frame generation policy")
     doc = dict(template, goal=goal)
-    series_plan(doc, spec_for("PresentMon", "2.6.1", 35), Identity(1, 1, obs["exe"]))
+    if obs.get("id"):
+        doc["baseline_id"] = obs["id"]
+        doc["capture_mode"] = obs.get("mode", "timed")
+        doc.pop("series_sha256", None)
+        doc["series_sha256"] = hashlib.sha256(dumps(doc).encode()).hexdigest()
+    series_plan(doc, spec_for(obs.get("source", "PresentMon"), "2.6.1", 35, obs.get("mode", "timed")),
+                Identity(1, 1, obs["exe"]))
     return doc
 
 
@@ -204,14 +288,16 @@ def replay(record_id):
     """Recompute a bundled demo or a saved phase-two series, never execute a supplied plan."""
     demo = record_id == "demo"
     if demo:
-        folder = _safe(bench.WORKSPACE.resolve() / "tests/data")
-        path = folder / "replay.json"
+        path = resource("tests/data/replay.json")
+        folder = path.parent
     else:
         folder = _safe(root() / _id(record_id))
-        path = folder / "plan.json"
+        path = _safe(folder / "plan.json")
         report = _rounds(record_id)
-    plan = loads(_safe(path).read_text(encoding="utf8"))
+    plan = loads(path.read_text(encoding="utf8"))
     if not demo:
+        if not report.get("plan_sha256") or report["plan_sha256"] != hashlib.sha256(dumps(plan).encode()).hexdigest():
+            raise ValueError("plan changed or legacy plan unbound, use offline experiment for a separate evaluation")
         if (plan["target"]["exe"].casefold() != report["target"]["exe"].casefold()
                 or plan["capture"] != report["capture"] or plan["target"]["scene"] != report["scene"]
                 or len(plan["rounds"]) != len(report["runs"])):
@@ -246,17 +332,21 @@ def learn(trial_id, observation):
         raise ValueError("incomplete trial chain")
     entry = dict(version=VERSION, id=trial_id, exe=TARGET["exe"], observation=observation,
                  scene=obs["scene"], fps=obs["fps"], scope="single_trial", change=request,
+                 dimensions=dict(scope=obs["scene"]),
                  evidence="cap_consistent_and_restored", benefit="unknown")
     path = _safe(folder / "finding.json")
     if not path.exists():
         with path.open("x", encoding="utf8") as stream:
             stream.write(dumps(entry))
-    elif _load(path) != entry:
-        raise ValueError("different finding already indexed")
+    else:
+        saved = _load(path)
+        if saved != entry and saved != {k: v for k, v in entry.items() if k != "dimensions"}:
+            raise ValueError("different finding already indexed")
+        return saved
     return entry
 
 
-def findings(game=""):
+def findings(game="", build="", driver="", hardware="", scope=""):
     if game and not any(e["exe"] == TARGET["exe"] for e in library(game)["entries"]):
         return []
     results = []
@@ -264,7 +354,11 @@ def findings(game=""):
         if re.fullmatch("[0-9a-f]{32}", path.parent.name):
             row = _load(path)
             if row.get("exe") == TARGET["exe"] and row.get("id") == path.parent.name:
-                results.append({k: row[k] for k in ("id", "exe", "scene", "fps", "change", "evidence", "benefit")})
+                public = {k: row[k] for k in ("id", "exe", "scene", "fps", "change", "evidence", "benefit")}
+                # A free-form scene label is not a verified build, driver or hardware scope.
+                dims = row.get("dimensions", {})
+                public.update({k: dims.get(k) for k in ("build", "driver", "hardware", "scope")})
+                results.append(_match(public, build, driver, hardware, scope))
     return results
 
 
@@ -286,7 +380,7 @@ def command(args):
                 result["series"] = f"runs/{folder.name}/series.json"
         elif args.action == "library":
             result = library(args.game, args.build, args.driver, args.hardware, args.scope)
-            result["local"] = findings(args.game)
+            result["local"] = findings(args.game, args.build, args.driver, args.hardware, args.scope)
         else:
             result = learn(args.id, args.observation)
         print(dumps(result), end="")

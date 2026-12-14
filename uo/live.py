@@ -75,8 +75,8 @@ class Frames:
         if not self.chains:
             return [], None, None
         # Prefer the busiest active swap chain. Never combine UI and game intervals.
-        active = [v for v in self.chains.values() if end - v[-1][0] < 1.5]
-        series = max(active or self.chains.values(), key=len)
+        active = [v for v in self.chains.values() if end - v[-1][0] < 1]
+        series = max(active, key=lambda v: (sum(t > end - 1 for t, _ in v), v[-1][0]))
         points = [(t - end, ms) for t, ms in series]
         # Allow a slow renderer time to fill the next pipe buffer. A single
         # unusually long frame must not keep the last reading alive indefinitely.

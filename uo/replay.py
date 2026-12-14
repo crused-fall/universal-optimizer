@@ -36,6 +36,13 @@ def _metrics(column, values, missing, reason):
                 reason=reason, values={k: stats.get(k) for k in UNITS})
 
 
+def display_tracking_gap(spec, metrics):
+    """Full ETW tracking on this host sometimes loses events on occluded surfaces."""
+    display = metrics["displayed"]
+    return (spec["source"] == "PresentMon" and spec["mode"] == "timed"
+            and display["samples"] > 0 and display["missing"] > 0)
+
+
 class CSVImport:
     def __init__(self, target: Target, capture: CaptureSpec, chunk_size=65536):
         self.target, self.spec = target, capture
@@ -58,7 +65,7 @@ class CSVImport:
             raise ValueError("missing identity, clock or frame columns")
         values = {k: [] for k in COLUMNS}
         types = Counter()
-        first = last = previous = file_start = None
+        first = last = previous = right_crossing = None
         count = selected = 0
         for count, row in enumerate(rows, 1):
             if len(row) != len(header):
@@ -75,12 +82,13 @@ class CSVImport:
             if fields["SwapChainAddress"] != metadata["chain"]:
                 raise ValueError("swap chain mismatch")
             t = float(fields[spec["clock"]])
-            if count == 1:
-                file_start = t
             if not math.isfinite(t) or t < 0 or previous is not None and t <= previous:
                 raise ValueError("duplicate or unordered timestamp")
             previous = t
             if not start <= t < end:
+                if t >= end and right_crossing is None:
+                    v = fields.get(COLUMNS["submitted"], "").strip()
+                    right_crossing = float(v) if v not in ("", "NA", "N/A") else 0
                 continue
             first = t if first is None else first
             last = t
@@ -101,26 +109,46 @@ class CSVImport:
         checksum = digest.hexdigest()
         if metadata.get("sha256", checksum) != checksum:
             raise ValueError("stale capture checksum")
+        method = metadata.get("p99_method", "legacy" if "raw" in metadata else "nearest_rank")
+        if method not in ("nearest_rank", "legacy"):
+            raise ValueError("unknown P99 method")
         metrics = {}
         for basis, column in COLUMNS.items():
             valid = values[basis]
             missing = selected - len(valid)
             reason = "missing_column" if column not in header else ("missing_intervals" if missing else None)
             metrics[basis] = _metrics(column, valid, missing, reason)
+            # Original v1 observations used floor(0.99*n) as the zero-based index.
+            if method == "legacy" and valid and len(valid) % 100 == 0:
+                metrics[basis]["values"]["p99_ms"] = round(sorted(valid)[int(len(valid) * .99)], 2)
         # Application alone can describe both generated and rendered events in real traces.
         metrics["rendered"] = _metrics(None, [], selected, "unverified_frame_types")
         intervals = values["submitted"] or values["displayed"]
         if not intervals:
             raise ValueError("no valid frame times")
-        # An observed event outside a boundary brackets the window even when
-        # the interval at that boundary is considerably longer than its neighbour.
-        if ((first - start > intervals[0] + 1e-6 and first == file_start)
-                or (end - last > intervals[-1] + 1e-6 and last == previous)):
+        tolerance = max(2.0, (end - start) * .005)
+        # A long frame may legitimately cross a window boundary. Check the
+        # adjacent interval rather than assuming any event outside covers it.
+        right = intervals[-1] if right_crossing is None else right_crossing
+        if not math.isfinite(right) or right < 0:
+            right = 0
+        if first - start > intervals[0] + tolerance or end - last > max(right, intervals[-1]) + tolerance:
             raise ValueError("incomplete window")
-        # A capture can have both endpoints and still omit an interior block.
-        # Allow one boundary interval of clock skew, never invent missing frames.
-        if len(intervals) == selected and last - first > sum(intervals) + max(intervals):
-            raise ValueError("capture gap")
+        span = last - first
+        if len(values["submitted"]) == selected:
+            # TimeInMs tracks submissions, not the display clock.
+            if abs(sum(intervals[1:]) - span) > max(tolerance, max(intervals)):
+                raise ValueError("capture gap or interval mismatch")
+        # TimeInMs is the submission clock. Display latency can change across
+        # endpoints, so use this only to reject gross display-span contradictions.
+        display = values["displayed"]
+        if not values["submitted"] and display:
+            metrics["displayed"].update(valid=False, reason="no_comparable_submission_clock")
+        elif len(display) == selected and abs(sum(display[1:]) - span) > max(tolerance, 2 * max(display)):
+            metrics["displayed"].update(valid=False, reason="display_interval_mismatch")
+        for key in COLUMNS:
+            if metrics[key]["samples"] == 1:
+                metrics[key].update(valid=False, reason="insufficient_samples")
         return dict(id=metadata["id"], arm=metadata["arm"], csv=metadata["csv"],
                     sha256=checksum, columns=header, rows=count, selected=selected,
                     window_ms=[start, end], frame_types=dict(types), units=UNITS.copy(),

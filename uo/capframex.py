@@ -7,12 +7,37 @@ import time
 import uuid
 from pathlib import Path
 
-from uo import bench
+from uo import bench, __version__
 from uo.capture import normalize, write_new
 
 
 def _stem(name):
     return name.casefold().removesuffix(".exe")
+
+
+def _app_version(port):
+    """Check the application serving this port without querying any capture data."""
+    from uo.graphics_assets import powershell
+    import subprocess
+    try:
+        info = powershell("""
+        $owners = @(Get-NetTCPConnection -State Listen -LocalPort ([int]$env:UO_CFX_PORT) |
+            Select-Object -ExpandProperty OwningProcess -Unique)
+        if ($owners.Count -ne 1) { throw 'ambiguous listener' }
+        # HttpListener may register the port through Windows HTTP.sys (System).
+        if ($owners[0] -eq 4) {
+            $instances = @(Get-Process -Name CapFrameX)
+            if ($instances.Count -ne 1) { throw 'ambiguous applications' }
+            $app = $instances[0]
+        } else {
+            $app = Get-Process -Id $owners[0]
+        }
+        if ($app.ProcessName -ne 'CapFrameX' -or !$app.Path) { throw 'unknown listener' }
+        (Get-Item -LiteralPath $app.Path).VersionInfo.FileVersion | ConvertTo-Json -Compress
+        """, UO_CFX_PORT=str(port))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError("CapFrameX listener version unconfirmed, use PresentMon or check the local app") from exc
+    return info
 
 
 class Loopback:
@@ -42,9 +67,12 @@ class Loopback:
 
     def connect(self):
         info = self.rpc("initialize", dict(protocolVersion="2024-11-05", capabilities={},
-                                          clientInfo=dict(name="uo", version="0.1")))
+                                          clientInfo=dict(name="uo", version=__version__)))
         if info["serverInfo"]["name"] != "CapFrameX":
             raise ValueError("unexpected MCP server")
+        if (info["serverInfo"].get("version") != "1.0.0.0" or info.get("protocolVersion") != "2024-11-05"
+                or _app_version(self.port) != CapFrameX.version):
+            raise ValueError("unsupported or unknown CapFrameX MCP or application version")
         self.rpc("notifications/initialized", {})
 
     def call(self, tool, timeout=8, **args):
@@ -107,12 +135,22 @@ class CapFrameX:
         name = "cfx_" + uuid.uuid4().hex
         seconds = spec["end_ms"] // 1000 + 1
         target.check()
-        receipt = call("start_capture", processName=matches[0]["processName"],
-                       captureSeconds=seconds, delaySeconds=0, comment=name)
-        if (not receipt["started"] or receipt["pid"] != target.pid or receipt.get("comment") != name
-                or _stem(receipt["processName"]) != _stem(target.exe)):
-            raise ValueError("CapFrameX start receipt mismatch")
+        try:
+            receipt = call("start_capture", processName=matches[0]["processName"],
+                           captureSeconds=seconds, delaySeconds=0, comment=name)
+            if (not receipt["started"] or receipt["pid"] != target.pid or receipt.get("comment") != name
+                    or _stem(receipt["processName"]) != _stem(target.exe)):
+                raise ValueError("CapFrameX start receipt mismatch")
+        except BaseException:
+            self.abort_capture(None)
+            raise
         return target, spec, name, prior, receipt, seconds
+
+    def abort_capture(self, session):
+        # The global stop endpoint cannot identify its owner. Never interrupt another user's recording.
+        status = self.client.call("get_capture_status")
+        if status["isCapturing"] or status["delayCountdownRunning"] or status["isLocked"]:
+            raise RuntimeError("CapFrameX still busy. Check the timed session before retrying")
 
     def stop_capture(self, session):
         target, spec, name, prior, receipt, seconds = session
@@ -135,7 +173,8 @@ class CapFrameX:
                 or path.suffix.lower() != ".json"):
             raise ValueError("ambiguous, external or stale CapFrameX record")
         payload = path.read_bytes()
-        record = json.loads(payload.decode("utf-8-sig"))
+        from uo.records import strict_json
+        record = strict_json(payload.decode("utf-8-sig"))
         info = record["Info"]
         if (info["Comment"] != name or _stem(info["ProcessName"]) != _stem(target.exe)
                 or info["AppVersion"] != self.version):

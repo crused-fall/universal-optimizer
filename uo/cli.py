@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import sys
-from pathlib import Path
+from uo.resources import WORKSPACE
 
 from uo import __doc__ as DOC, __version__
 
@@ -23,13 +23,15 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="group", metavar="<group>")
     for g in GROUPS:
         importlib.import_module(f"uo.{g}").register(sub)
-    args = ap.parse_args(argv)
-    if (Path(__file__).resolve().parents[1] / "runs" / ".graphics-pending.json").exists():
+    if (WORKSPACE / "runs" / ".graphics-pending.json").exists():
         print("Temporary graphics change pending. Check 'uo graphics status' and restore after exit.",
               file=sys.stderr)
-    if (Path(__file__).resolve().parents[1] / "runs" / ".hd2-pending.json").exists():
+    if (WORKSPACE / "runs" / ".hd2-pending.json").exists():
         print("Temporary HELLDIVERS 2 change pending. Check 'uo settings status' and restore after exit.",
               file=sys.stderr)
+    if any((WORKSPACE / "runs").glob("*/pending.json")):
+        print("Workspace lab pending or damaged. Check 'uo graphics status'.", file=sys.stderr)
+    args = ap.parse_args(argv)
     if not getattr(args, "func", None):
         ap.print_help()
         sys.exit(1)

@@ -189,9 +189,13 @@ def levers(r: dict) -> list[str]:
                    "a LAA patch raises the cap to 4 GB on 64-bit Windows (universal-layers.md, memory).")
     if r["upscalers"]:
         names = ", ".join(sorted(set(r["upscalers"].values())))
-        out.append(f"Ships {names}: " + ("use the in-game upscaler and the driver's official override (NVIDIA app) only."
-                   if locked else "newer upscaler DLLs or OptiScaler (swap DLSS/FSR/XeSS inputs) are usually the "
-                   "biggest GPU-side win (universal-layers.md, upscalers)."))
+        if locked:
+            out.append(f"Detected {names}. Use supported game or official driver settings only.")
+        elif r.get("layers_installed"):
+            out.append(f"Detected {names} with an existing graphics layer. Resolve compatibility before changes.")
+        else:
+            out.append(f"Detected {names}. Verify native activation and measure the same route twice. "
+                       "Any benefit from library replacement or OptiScaler remains unverified.")
     cpu = (r["host"].get("cpu") or "")
     if "X3D" in cpu.upper():
         out.append(f"{cpu}: on dual-CCD X3D parts, keep the game on the V-Cache CCD (AMD's driver + Game Bar, "
@@ -207,29 +211,37 @@ def _matches(root: Path, markers: list) -> list[tuple[str, str]]:
     return [(kind, guide) for pats, kind, guide in markers if any(any(root.glob(p)) for p in pats)]
 
 
-def survey(root: Path, limit: int = 50_000) -> tuple[dict[str, int], bool]:
+def survey(root: Path, limit: int = 50_000, *, warnings=None) -> tuple[dict[str, int], bool]:
     """Source files per language, and whether an exe sits outside build-output folders (a shipped game)."""
     counts: dict[str, int] = {}
     seen, shipped = 0, False
-    for dirpath, dirnames, filenames in os.walk(root):
+    warnings = [] if warnings is None else warnings
+
+    def unreadable(error):
+        warnings.append(f"Source directory unreadable: {error.filename or root.name}")
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
         dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS]
-        for f in filenames:
+        for f in filenames[:limit - seen]:
             ext = os.path.splitext(f)[1].lower()
             shipped = shipped or ext == ".exe"
             if ext in SOURCE_EXT:
                 counts[SOURCE_EXT[ext]] = counts.get(SOURCE_EXT[ext], 0) + 1
         seen += len(filenames)
         if seen > limit:
+            warnings.append(f"Source survey truncated at {limit} files")
             break
     return dict(sorted(counts.items(), key=lambda kv: -kv[1])), shipped
 
 
-def project_kind(root: Path) -> tuple[str, str, dict[str, int]] | None:
+def project_kind(root: Path, *, diagnostics=None) -> tuple[str, str, dict[str, int]] | None:
     """(kind, guide, languages) if the folder is a game's source rather than an installed game."""
     if not root.is_dir():
         return None
     strong = _matches(root, STRONG_MARKERS)
-    langs, shipped = survey(root)
+    diagnostics = {} if diagnostics is None else diagnostics
+    langs, shipped = survey(root, warnings=diagnostics.setdefault("warnings", []))
+    diagnostics["mixed"] = bool(strong and shipped)
     if strong:
         return (*strong[0], langs)
     if shipped:
@@ -261,30 +273,49 @@ def roblox_client() -> Path | None:
     return max(found, key=lambda p: p.stat().st_mtime).parent if found else None
 
 
-def graphics_files(index):
+def graphics_files(index, warnings=None):
     """Extend the bounded game index one level for UE plugin ThirdParty/<arch> DLLs."""
+    warnings = [] if warnings is None else warnings
+    if getattr(index, "truncated", False):
+        warnings.append("Game file index truncated")
     base = {f: f.rsplit("/", 1)[-1] for f in index.files}
     for rel in index.dirs:
         if not rel.endswith("/binaries/thirdparty"):
             continue
-        parent = index.path(rel)
-        if not parent.is_dir() or parent.resolve() != parent.absolute():
-            continue
-        for directory in parent.iterdir():
-            if (directory.name.casefold() not in ("win64", "win32", "x64")
-                    or directory.resolve() != directory.absolute() or not directory.is_dir()):
+        try:
+            parent = index.path(rel)
+            if not parent.is_dir() or parent.resolve() != parent.absolute():
+                warnings.append(f"Missing or redirected directory: {rel}")
                 continue
-            for path in directory.iterdir():
-                name = path.name.lower()
-                if name in UPSCALERS and path.is_file() and path.resolve() == path.absolute():
-                    base[f"{rel}/{directory.name.lower()}/{name}"] = name
+            for directory in parent.iterdir():
+                if directory.name.casefold() not in ("win64", "win32", "x64"):
+                    continue
+                try:
+                    if directory.resolve() != directory.absolute() or not directory.is_dir():
+                        warnings.append(f"Missing or redirected architecture: {rel}/{directory.name}")
+                        continue
+                    for path in directory.iterdir():
+                        name = path.name.lower()
+                        if name not in UPSCALERS:
+                            continue
+                        if not path.is_file() or path.resolve() != path.absolute():
+                            warnings.append(f"Missing or redirected library: {name}")
+                            continue
+                        base[f"{rel}/{directory.name.lower()}/{name}"] = name
+                except (OSError, RuntimeError):
+                    warnings.append(f"Cannot inspect {rel}/{directory.name}")
+        except (OSError, RuntimeError):
+            warnings.append(f"Cannot inspect {rel}")
     return base
 
 
 def plan(query: str) -> dict:
-    project = project_kind(Path(query))
-    if project:
-        return project_plan(Path(query).resolve(), *project)
+    notes = []
+    diagnostics = dict(warnings=notes, mixed=False)
+    project = project_kind(Path(query), diagnostics=diagnostics)
+    source = project_plan(Path(query).resolve(), *project) if project else None
+    if source and not diagnostics["mixed"]:
+        return dict(source, scan_incomplete=bool(notes), warnings=notes, mixed=False)
     if query.strip().lower() == "roblox":
         client = roblox_client()
         if not client:
@@ -309,7 +340,7 @@ def plan(query: str) -> dict:
         found = grep_file(ix.path(rel), list(APIS.values()), limit_mb=200, budget_s=4.0)
         apis |= {name for name, pat in APIS.items() if pat in found}
     no_laa = [e for e in native if exes[e].get("arch") == "x86" and is_large_address_aware(ix.path(e)) is False]
-    base = graphics_files(ix)
+    base = graphics_files(ix, notes)
     upscalers = {f: UPSCALERS[b] for f, b in base.items() if b in UPSCALERS}
     layers = {f: LAYERS[b] for f, b in base.items() if b in LAYERS}
     for f, b in base.items():
@@ -322,7 +353,8 @@ def plan(query: str) -> dict:
              executables=exes, graphics_apis=sorted(apis), exes_32bit_not_laa=no_laa,
              upscalers=upscalers, layers_installed=layers, anti_cheat=s["anti_cheat"],
              online_warning=next((w for w in s["warnings"] if "online competitive" in w), None),
-             warnings=s["warnings"], host=dict(s.get("host") or {}, **host_hardware()),
+             mixed=diagnostics["mixed"], scan_incomplete=bool(notes),
+             warnings=list(s["warnings"]) + notes, host=dict(s.get("host") or {}, **host_hardware()),
              playbook=PLAYBOOK_DIR + ENGINE_PLAYBOOK.get(key, "native.md"))
     special = next((v for e in exes for k, v in SPECIAL.items() if Path(e).stem.startswith(k)), None)
     if special and special.get("anti_cheat"):
@@ -330,7 +362,13 @@ def plan(query: str) -> dict:
                  playbook=special["guide"], special_lever=special["lever"])
     elif special:
         r.update(engine=special["label"], emulator=True, playbook=PLAYBOOK_DIR + "emulators.md")
-    r["levers"] = levers(r)
+    if source:
+        r["source_project"] = source
+        r["warnings"].append("Source and executable markers found. Choose the source or installed game directory.")
+    if source or notes:
+        r["levers"] = ["Resolve mixed or incomplete scan results before changing files."]
+    else:
+        r["levers"] = levers(r)
     return r
 
 
@@ -338,6 +376,7 @@ def format_project(r: dict) -> str:
     langs = ", ".join(f"{k} {v}" for k, v in list(r["languages"].items())[:6]) or "no source files found"
     lines = [f"{r['name']}  (source project)", f"  path:      {r['path']}", f"  kind:      {r['kind']}",
              f"  languages: {langs}", "  levers, in order:"]
+    lines += [f"  WARNING: {w}" for w in r.get("warnings", [])]
     lines += [f"    {i}. {lv}" for i, lv in enumerate(r["levers"], 1)]
     return "\n".join(lines)
 
@@ -355,6 +394,8 @@ def format_plan(r: dict) -> str:
              f"  upscalers: {', '.join(f'{v} ({k})' for k, v in r['upscalers'].items()) or 'none shipped'}",
              f"  installed: {'; '.join(f'{k}: {v}' for k, v in r['layers_installed'].items()) or 'no wrappers or injectors'}",
              f"  anti-cheat: {', '.join(r['anti_cheat']) or 'none found'}"]
+    if r.get("mixed"):
+        lines.append(f"  source:    {r['source_project']['kind']}")
     lines += [f"  WARNING:   {w}" for w in r["warnings"]]
     lines.append("  levers, in order:")
     lines += [f"    {i}. {lv}" for i, lv in enumerate(r["levers"], 1)]

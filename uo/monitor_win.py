@@ -13,18 +13,6 @@ import psutil
 from uo.bench import PM, SHA256, presentmon_exe
 
 
-def has_trace_group():
-    """Check effective token membership, independent of Windows display language."""
-    adv = c.WinDLL("advapi32", use_last_error=True)
-    sid, member = c.c_void_p(), w.BOOL()
-    if not adv.ConvertStringSidToSidW("S-1-5-32-559", c.byref(sid)):
-        return False
-    try:
-        return bool(adv.CheckTokenMembership(None, sid, c.byref(member)) and member.value)
-    finally:
-        c.windll.kernel32.LocalFree(sid)
-
-
 class ExecuteInfo(c.Structure):
     _fields_ = [
         ("size", w.DWORD), ("mask", w.ULONG), ("hwnd", w.HWND),
@@ -47,6 +35,16 @@ def launch(args, elevate):
     return info.process
 
 
+def _stop_session(session):
+    """Stop only this stream. A helper must never trigger another UAC prompt."""
+    handle = launch(["--session_name", session, "--terminate_existing_session"], False)
+    try:
+        return (win.WaitForSingleObject(handle, 4000) == win.WAIT_OBJECT_0
+                and win.GetExitCodeProcess(handle) == 0)
+    finally:
+        win.CloseHandle(handle)
+
+
 def stream(pid, seconds, elevate, stop, events):
     """Use a unique local inbound pipe. Never elevate the UI or a shell."""
     session = "uo_" + uuid.uuid4().hex
@@ -60,6 +58,7 @@ def stream(pid, seconds, elevate, stop, events):
                        "--terminate_on_proc_exit", "--session_name", session, "--timed", str(int(seconds)),
                        "--terminate_after_timed"], elevate)
         events.put(("started", time.monotonic()))
+        deadline = None
         while True:
             exited = win.WaitForSingleObject(proc, 0) == win.WAIT_OBJECT_0
             try:
@@ -70,26 +69,31 @@ def stream(pid, seconds, elevate, stop, events):
                 block = b""
             if block:
                 events.put(("data", block))
-                continue
-            if exited:
+            if exited and not block:
                 code = win.GetExitCodeProcess(proc)
                 if code:
-                    events.put(("error", "ETW 权限不足，请勾选 UAC" if code == 6 else f"PresentMon 退出码 {code}"))
+                    events.put(("error", "ETW 启动失败，请检查会话和权限，必要时勾选单次 UAC" if code == 6 else f"PresentMon 退出码 {code}"))
                 break
-            if stop.wait(0.035):
+            if exited:
+                continue
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline = None
+                events.put(("stop_failed", "采集器未及时退出，可重试或等待计时结束"))
+            if stop.wait(0 if block else .035):
                 stop.clear()
                 try:
-                    other = launch(["--session_name", session, "--terminate_existing_session"], elevate)
-                    try:
-                        win.WaitForSingleObject(other, 4000)
-                    finally:
-                        win.CloseHandle(other)
+                    requested = _stop_session(session)
                 except (OSError, SystemExit):
-                    events.put(("stop_failed", None))
+                    requested = False
+                # Drain the pipe while the original process flushes its last frames.
+                if requested:
+                    deadline = time.monotonic() + 4
+                elif win.WaitForSingleObject(proc, 0) != win.WAIT_OBJECT_0:
+                    events.put(("stop_failed", "提前停止未成功，可重试或等待计时结束"))
     except SystemExit:
         events.put(("error", "请检查工作区内的 PresentMon 2.6.1 文件及版本"))
     except OSError as exc:
-        events.put(("error", "已取消授权" if exc.winerror == 1223 else str(exc)))
+        events.put(("error", "已取消授权" if getattr(exc, 'winerror', None) == 1223 else str(exc)))
     finally:
         for handle in (proc, pipe):
             if handle is not None:

@@ -1,6 +1,6 @@
 {
   "name": "universal-optimizer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Make games run faster with an AI agent, measured before and after: PC games in any engine, emulators, console/mobile/cloud settings, and the source code of games you develop in any language, Roblox Luau included.",
   "author": {
     "name": "GameRipper665",
@@ -20,6 +20,6 @@
     "emulators",
     "agent-skills"
   ],
-  "homepage": "https://github.com/GameRipper665/universal-optimizer",
-  "repository": "https://github.com/GameRipper665/universal-optimizer"
+  "homepage": "https://github.com/crused-fall/universal-optimizer",
+  "repository": "https://github.com/crused-fall/universal-optimizer"
 }

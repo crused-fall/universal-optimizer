@@ -71,11 +71,12 @@ Select a running process and a duration, then choose 开始采集. The dropdown 
 - The window repaints every 200 ms. PresentMon buffers rows before writing to a local named pipe,
   typically about once a second at 60 FPS. CPU and GPU load are sampled every 500 ms independently.
   CPU covers the whole machine. GPU is physical NVIDIA device 0, otherwise shown as unavailable.
-- Only the pinned PresentMon executable requests elevation when 仅采集器 UAC is checked. The panel
-  uses a unique session and no permanent service. Capture stops on timeout or target exit. Stopping
-  early can require a second UAC prompt. Closing the panel alone leaves the timer in effect.
-- The panel checks for the [Performance Log Users group](https://learn.microsoft.com/en-us/windows/win32/etw/controlling-event-tracing-sessions)
-  in the current login token and unchecks UAC when present. Granting membership is a separate,
+- The panel always starts with ordinary permissions. Checking 单次 UAC explicitly requests
+  elevation for one pinned PresentMon launch and clears the checkbox. Early stop always targets
+  that unique session without elevation. On failure, retry or let the timer or target exit stop it.
+  Closing the panel leaves the timer in effect. No permanent service is installed.
+- The [Performance Log Users group](https://learn.microsoft.com/en-us/windows/win32/etw/controlling-event-tracing-sessions)
+  can allow ordinary ETW capture. Granting membership is a separate,
   persistent Windows account permission that affects other programs as well. This project never changes it.
   [PresentMon guidance](https://github.com/GameTechDev/PresentMon#user-access-denied) recommends signing
   out and back in after a membership change.

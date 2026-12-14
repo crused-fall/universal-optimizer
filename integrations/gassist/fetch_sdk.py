@@ -1,7 +1,8 @@
 """Fetch only the pinned NVIDIA Python plugin SDK into the project, never ProgramData."""
 from hashlib import sha1
-from pathlib import Path
 from urllib.request import urlopen
+
+from uo.resources import WORKSPACE
 
 COMMIT = "2f8b3b623b7cafe8e6e65ba76d0a544f1cb32add"
 FILES = {
@@ -12,7 +13,7 @@ FILES = {
     "protocol.py": "ff4bd249c11d93e919134da8e5506d8338b9eae6",
     "types.py": "797156da0668d3b3f6f59d08e80c6983cb788cc1",
 }
-ROOT = Path(__file__).resolve().parents[2] / ".local" / "tools" / ("gassist-sdk-" + COMMIT[:7])
+ROOT = WORKSPACE / ".local" / "tools" / ("gassist-sdk-" + COMMIT[:7])
 
 
 def prepare(download=False):

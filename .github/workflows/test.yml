@@ -2,10 +2,27 @@ name: test
 on: [push, pull_request]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-      - run: uv run --with pytest pytest -q tests
-      - run: ./bin/uo --help && for g in plan bench compare proc; do ./bin/uo $g --help > /dev/null; done
+      - run: uv sync --locked --python 3.12 --group dev
+      - run: uv tool run --isolated ruff@0.17.7 check --select F401,F841 uo
+      - run: uv run --no-sync python -I -m pytest -q tests
+      - name: Check all CLI groups and installed wheel resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv build --wheel
+          uv pip install --no-deps --reinstall dist/*.whl
+          for group in plan bench compare proc monitor experiment record settings decision quality gassist serve graphics; do
+            uv run --no-sync python -I -m uo "$group" --help > /dev/null
+          done
+          uv run --no-sync python -I -c "from uo import resources, decision; assert resources.INSTALLED and decision.library()['entries'] and decision.replay('demo')['verdict']"

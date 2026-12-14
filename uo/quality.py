@@ -13,7 +13,7 @@ import uuid
 
 from uo import bench
 from uo.experiment import _local
-from uo.records import VERSION, dumps
+from uo.records import VERSION, dumps, number
 
 ASPECTS = ("sharpness", "hud", "ghosting", "flicker")
 RATINGS = ("pass", "fail", "unknown")
@@ -35,11 +35,20 @@ def _image(path):
         return np.asarray(image.convert("L"), dtype=np.float32), hashlib.sha256(data).hexdigest()
 
 
-def classify(review):
+def classify(review, *, round_id=None):
     """Evaluate a structured review again when replaying a saved B round."""
     if (not isinstance(review, dict) or review.get("comparable") is not True
             or review.get("same_view_confirmed") is not True or review.get("kind") != "quality"
             or review.get("version") != VERSION):
+        return "unknown"
+    import re
+    hashes = review.get("hashes")
+    if (not isinstance(hashes, list) or len(hashes) != 2 or hashes[0] == hashes[1]
+            or not all(isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x) for x in hashes)
+            or round_id is not None and review.get("round_id") != round_id):
+        return "unknown"
+    if (not number(review.get("view_ssim")) or not .85 <= review["view_ssim"] <= 1
+            or not number(review.get("luma_ssim")) or not -1 <= review["luma_ssim"] <= 1):
         return "unknown"
     ratings = review.get("observations")
     if not isinstance(ratings, dict) or review.get("source") != "player":
@@ -112,6 +121,8 @@ def command(args):
     try:
         review = compare(args.a, args.b, same_view=args.same_view,
                          **{k: getattr(args, k) for k in ASPECTS if getattr(args, k)})
+        if args.round_id:
+            review["round_id"] = args.round_id
         print(dumps(save(review) if args.save else review), end="")
     except (OSError, ValueError, OverflowError) as exc:
         bench.die(str(exc))
@@ -122,6 +133,7 @@ def register(sub):
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for side in ("a", "b"):
         p.add_argument(side, help="path relative to runs/ (PNG or JPEG)")
+    p.add_argument("--round-id", help="bind the screenshot pair to its measured B round")
     p.add_argument("--same-view", action="store_true", help="player confirms matched scene and camera")
     p.add_argument("--save", action="store_true", help="save a local review for uo_get_results")
     for aspect in ASPECTS:

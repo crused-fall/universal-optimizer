@@ -15,7 +15,7 @@ from pathlib import Path
 from uo import bench
 from uo.adapters import ImportAdapter, MemorySettings, verify_evidence
 from uo.records import VERSION, Experiment, Goal, Plan, Verdict, dumps, loads, number, validate_plan
-from uo.replay import CSVImport
+from uo.replay import CSVImport, display_tracking_gap
 
 
 def _pair(a, b, basis):
@@ -26,7 +26,7 @@ def _pair(a, b, basis):
     })
 
 
-def _check_limits(goal, run, unknown, breached):
+def _check_limits(goal, run, unknown, breached, synthetic):
     stats = run["metrics"][goal["basis"]]["values"]
     evidence = run["evidence"]
     if goal.get("require_quality"):
@@ -34,16 +34,18 @@ def _check_limits(goal, run, unknown, breached):
         source = evidence.get("quality_source")
         if "quality_review" in evidence:
             from uo.quality import classify
-            assessed = classify(evidence["quality_review"])
+            assessed = classify(evidence["quality_review"], round_id=None if synthetic else run["id"])
             quality = "fail" if quality == "fail" else assessed
             source = "player"
         if quality == "fail":
             breached.add("quality")
-        elif quality != "pass" or source not in ("player", "motion", "synthetic"):
+        elif quality != "pass" or (source not in ("player", "motion") and not (synthetic and source == "synthetic")):
             unknown.add("unknown_quality")
     if "max_latency_ms" in goal:
         lag = evidence.get("latency_ms")
-        if not number(lag) or lag < 0 or not evidence.get("latency_source"):
+        if (not number(lag) or lag < 0 or not evidence.get("latency_source")
+                or not synthetic and (evidence.get("latency_round") != run["id"]
+                                      or evidence["latency_source"].casefold() in ("synthetic", "sim"))):
             unknown.add("unknown_latency")
         elif lag > goal["max_latency_ms"]:
             breached.add("latency_ms")
@@ -68,16 +70,21 @@ def evaluate(report: Experiment) -> Verdict:
         reasons.append("unsupported_goal")
     if target["frame_generation"] and not goal["allow_frame_generation"]:
         reasons.append("frame_generation_disallowed")
+    if len({r["chain"] for r in runs}) > 1:
+        reasons.append("chain_changed")
+    if any(r["chain"].casefold() in ("unreported", "unknown") for r in runs):
+        reasons.append("chain_unreported")
     if reasons:
         return out
     if len(runs) in (2, 6):
         aa = _pair(*runs[:2], basis)
         out["baseline"] = aa
-        noise = aa["changes"]["avg_fps"]["change_pct"]
-        if noise is None:
+        rates = [r["metrics"][basis]["values"]["avg_fps"] for r in runs[:2]]
+        if min(rates) <= 0:
             reasons.append("zero_baseline")
             return out
-        out["threshold_pct"] = max(bench.NOISE_PCT, abs(noise), goal.get("min_gain_pct", 0))
+        noise = round((max(rates) / min(rates) - 1) * 100, 2)
+        out["threshold_pct"] = max(bench.NOISE_PCT, noise, goal.get("min_gain_pct", 0))
     if len(runs) < 4:
         reasons.append("missing_pairs")
         return out
@@ -87,17 +94,18 @@ def evaluate(report: Experiment) -> Verdict:
         reasons.append("missing_AA")
     unknown, breached = set(), set()
     for r in (b1, b2):
-        _check_limits(goal, r, unknown, breached)
+        _check_limits(goal, r, unknown, breached, plan["capture"]["source"] == "synthetic")
     reasons.extend(sorted(unknown))
     gains = [p["changes"]["avg_fps"]["change_pct"] for p in pairs]
     if None in gains:
         reasons.append("zero_baseline")
     elif min(gains) < 0 < max(gains):
         reasons.append("inconsistent_pairs")
-    if reasons:
-        return out
+    out.update(breached=sorted(breached), unknown=sorted(unknown))
     if breached:
-        out.update(status="regression", reasons=sorted(breached))
+        out.update(status="regression", reasons=sorted(breached) + reasons)
+    elif reasons:
+        return out
     elif min(gains) > out["threshold_pct"]:
         out.update(status="benefit", reasons=["both_pairs_above_threshold"])
     elif max(gains) < -out["threshold_pct"]:
@@ -142,10 +150,16 @@ def _measure(root, importer, item, run, plan, digests):
     digests.add(run["sha256"])
     stream = run["metrics"][plan["goal"]["basis"]]
     cap = plan["target"]["fps_cap"]
+    if display_tracking_gap(plan["capture"], run["metrics"]):
+        errors.append("incomplete_display_tracking")
     if not stream["valid"] or stream["missing"]:
         errors.append(stream["reason"] or "missing primary metric")
     elif cap and stream["values"]["avg_fps"] >= 0.97 * cap:
         run["warnings"] = ["possible_frame_cap"]
+        if stream["values"]["avg_fps"] > 1.03 * cap:
+            errors.append("frame_cap_contradiction")
+    if plan["capture"]["source"] != "synthetic" and item["evidence"].get("source") == "synthetic":
+        errors.append("synthetic_evidence")
     if not run["verification"]["verified"]:
         errors.append("unverified setting")
 
@@ -263,12 +277,15 @@ def replay(args):
                             memory=memory, authorized_scope=change["key"] if args.simulate else None,
                             checkpoint=checkpoint, experiment_id=eid)
         result["manifest"] = manifest.relative_to(root).as_posix()
+        result["evaluation"] = "independent_offline"
         path = output / "experiment.json"
         with path.open("x", encoding="utf-8") as stream:
             stream.write(dumps(result))
         print(json.dumps(dict(report=path.relative_to(root).as_posix(), status=result["status"],
                               verdict=result["verdict"], retained=False), ensure_ascii=False))
-    except (OSError, ValueError, OverflowError) as exc:
+        if args.strict and (result["status"] != "completed" or result["verdict"]["status"] == "insufficient_evidence"):
+            bench.die("incomplete or inconclusive experiment, see saved report", 2)
+    except (OSError, ValueError, OverflowError, KeyError, TypeError, csv.Error) as exc:
         bench.die(str(exc))
 
 
@@ -276,5 +293,6 @@ def register(sub):
     p = sub.add_parser("experiment", help="replay offline frame captures", description=__doc__,
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("plan", help="plan JSON relative to the checkout")
+    p.add_argument("--strict", action="store_true", help="exit 2 on incomplete or inconclusive results")
     p.add_argument("--simulate", action="store_true", help="exercise apply and restore in memory only")
     p.set_defaults(func=replay)

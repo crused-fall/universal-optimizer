@@ -8,7 +8,7 @@
     uo graphics status
 
 Lab uses only a workspace copy. Actual deployment requires separate per-trial
-permission, an exact fingerprint, a closed game and explicit offline confirmation.
+permission, a one-use approval ticket, a closed game and explicit offline confirmation.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -28,8 +29,8 @@ import psutil
 from uo import bench, graphics_assets as assets, plan
 from uo.capture import identify
 from uo.experiment import _local
-from uo.records import VERSION, dumps
-from uo.settings import _digest, _id, _load, _lock, _note, _safe, _save
+from uo.records import VERSION, dumps, scene_label
+from uo.settings import approval_for, _digest, _id, _load, _lock, _note, _safe, _save
 
 APP = "1903340"
 BUILD = "23765773"
@@ -53,11 +54,20 @@ def _marker():
 
 def status():
     state = _load(_marker()) if _marker().exists() else {}
-    labs = sorted(p.parent.name for p in _runs().glob("*/pending.json")
-                  if re.fullmatch("[0-9a-f]{32}", p.parent.name)
-                  and (p.parent / "copy").is_dir())
+    labs, damaged = [], []
+    for marker in _runs().glob("*/pending.json"):
+        folder = marker.parent
+        if not re.fullmatch("[0-9a-f]{32}", folder.name):
+            continue
+        labs.append(folder.name)
+        try:
+            if (_load(marker).get("id") != folder.name or not _safe(folder / "copy").is_dir()
+                    or _load(folder / "intent.json").get("lab") is not True):
+                damaged.append(folder.name)
+        except (OSError, ValueError, AttributeError):
+            damaged.append(folder.name)
     return dict(status="recovery_required" if state or labs else "clear",
-                id=state.get("id"), pending_labs=labs)
+                id=state.get("id"), pending_labs=sorted(labs), damaged_labs=sorted(damaged))
 
 
 def _closed():
@@ -95,7 +105,7 @@ def _guard(game, report=None):
     from um.scan import Index
     identity = _identity(game)
     report = report or plan.plan(str(game))
-    if (report.get("anti_cheat") != [] or report.get("online_warning") or report.get("layers_installed") != {}
+    if (report.get("scan_incomplete") or report.get("mixed") or report.get("anti_cheat") != [] or report.get("online_warning") or report.get("layers_installed") != {}
             or Index(game).truncated or Path(report["path"]).resolve() != game):
         raise ValueError("blocked by game, layer or scan safety checks")
     if _file(game / SR) != assets.ORIGINAL:
@@ -124,6 +134,7 @@ def inspect(game):
         result["identity"] = _guard(game, info)
         result["sr_version"] = assets.signed_version(game / SR)
         result["profiles"] = list(PROFILES)
+        result["estimated_lab_bytes"] = {key: _lab_size(game, key) for key in PROFILES}
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result["reason"] = str(exc)
     return result
@@ -171,7 +182,7 @@ def configuration(template, profile, log):
     return ("\r\n".join(lines) + "\r\n").encode("utf8")
 
 
-def proposal(game, profile):
+def _plan(game, profile):
     if profile not in PROFILES:
         raise ValueError("unknown profile")
     info = _guard(game)
@@ -186,7 +197,12 @@ def proposal(game, profile):
     if profile != SWAP:
         request["template_sha256"] = _digest(configuration(assets.read(assets.INI), profile,
                                                            Path("TRIAL/OptiScaler.log")))
-    return dict(request, fingerprint=_digest(dumps(request).encode())[:24])
+    return request
+
+
+def proposal(game, profile):
+    request = _plan(game, profile)
+    return dict(request, plan_sha256=_digest(dumps(request).encode()), fingerprint=approval_for(request))
 
 
 def _changes(profile, folder):
@@ -220,23 +236,40 @@ def _stage(path, trial):
 def _publish(path, payload, previous, trial):
     """Stage adjacent to the target and recheck before replacing the pinned original."""
     stage = _stage(path, trial)
-    with stage.open("xb") as out:
-        out.write(payload)
-        out.flush()
-        os.fsync(out.fileno())
+    identity = None
     try:
-        if _file(stage) != _digest(payload) or _file(path) != previous:
+        with stage.open("xb") as out:
+            identity = _file_id(stage)
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+        if (_file_id(stage) != identity or _file(stage) != _digest(payload)
+                or _file(path) != previous):
             raise ValueError("file changed during staging")
         if previous is None:
             # Exclusive publication. Never replace a newly appeared third-party file.
             if os.name == "nt":
                 stage.rename(path)
+                stage = None
             else:
                 os.link(stage, path)
         else:
             os.replace(stage, path)
+            stage = None
+        return identity
     finally:
-        stage.unlink(missing_ok=True)
+        if identity and stage and stage.exists():
+            # POSIX publication temporarily gives our inode two links.
+            current = stage.lstat()
+            if [current.st_dev, current.st_ino] == identity:
+                stage.unlink()
+
+
+def _file_id(path):
+    stat = _safe(path).stat()
+    if not stat.st_ino:
+        raise ValueError("file identity unavailable")
+    return [stat.st_dev, stat.st_ino]
 
 
 def _snapshot(folder, target, profile, payloads):
@@ -275,7 +308,8 @@ def _apply(folder, request, lab):
     payloads = _changes(profile, folder)
     items, archive = _snapshot(folder, target, profile, payloads)
     intent = dict(version=VERSION, id=trial, lab=lab, created_ns=time.time_ns(),
-                  request=request, files=items, backup=archive)
+                  request=request, files=items, backup=archive,
+                  directory_id=_file_id(target), ownership_required=True)
     _save(folder / "intent.json", intent)
     _note(folder, f"{profile} lab={lab} backup {archive} files {items}. Restore with uo graphics restore {trial}")
     marker = (folder / "pending.json") if lab else _marker()
@@ -286,7 +320,9 @@ def _apply(folder, request, lab):
         for rel, data in payloads.items():
             if not lab:
                 _closed()
-            _publish(_safe(target / rel), data, items[rel.as_posix()]["before"], trial)
+            identity = _publish(_safe(target / rel), data, items[rel.as_posix()]["before"], trial)
+            _save(folder / (rel.name + ".owned.json"), dict(id=trial, file_id=identity,
+                                                            digest=items[rel.as_posix()]["after"]))
             _note(folder, "placed " + rel.as_posix())
         if any(_file(target / rel) != _digest(payload) for rel, payload in payloads.items()):
             raise ValueError("readback failed")
@@ -348,11 +384,11 @@ class GraphicsAdapter:
             raise ValueError(", ".join(errors))
         if not self.lab:
             _closed()
-        request = proposal(self.game, change["after"])
+        request = _plan(self.game, change["after"])
         if snapshot != self._original(request):
             raise ValueError("invalid or changed snapshot")
-        if not self.lab and self.approval != request["fingerprint"]:
-            raise ValueError("stale graphics approval")
+        if not self.lab:
+            approval_for(request, self.approval, consume=True)
         return _execute(request, self.lab)
 
     def _bind(self, receipt):
@@ -382,9 +418,21 @@ def deploy(game, profile, *, lab, approval=None, offline=False):
     return adapter.apply(dict(key="graphics", before="native", after=profile), adapter.snapshot("graphics"))
 
 
+def _lab_size(game, profile):
+    # Include the working copy, snapshots, ZIP, staged payload and a small journal allowance.
+    original = _safe(game / SR).stat().st_size
+    payload = sum(_safe(assets.store() / name).stat().st_size for name in (
+        (assets.SR,) if profile == SWAP else (assets.OPT, assets.INI)) if (assets.store() / name).is_file())
+    return original * (4 if profile == SWAP else 1) + payload + 2**20
+
+
 def _execute(request, lab):
     profile = request["profile"]
     folder = _safe(_runs() / uuid.uuid4().hex)
+    if lab:
+        required = _lab_size(Path(request["directory"]), profile)
+        if shutil.disk_usage(_runs() if _runs().is_dir() else bench.WORKSPACE).free < required:
+            raise OSError(f"workspace lab needs approximately {required} free bytes")
     folder.mkdir(parents=True)
     receipt = _apply(folder, request, lab)
     if lab:
@@ -399,6 +447,7 @@ def _execute(request, lab):
                     raise ValueError("unexpected configuration")
         finally:
             report = restore(folder.name)
+        receipt["estimated_lab_bytes"] = required
         receipt["restoration"] = report
         receipt["status"] = "lab_passed" if report["status"] == "restored" else "conflict"
         receipt["runtime"] = "not_run"
@@ -406,7 +455,7 @@ def _execute(request, lab):
     return receipt
 
 
-def _active(folder):
+def _active(folder, *, cleanup=False):
     intent = _load(folder / "intent.json")
     lab = intent["lab"]
     marker = (folder / "pending.json") if lab else _marker()
@@ -419,45 +468,62 @@ def _active(folder):
             or set(intent["files"]) != {rel.as_posix() for rel in _slots(request["profile"])}):
         raise ValueError("unrecognized operation")
     target = _safe(folder / "copy") if lab else Path(request["directory"])
-    if not lab and _identity(target) != request["identity"]:
+    if intent.get("directory_id") and _file_id(target) != intent["directory_id"]:
+        raise ValueError("trial directory changed")
+    # A game update may change the EXE. Only remove our own additions on the
+    # original directory, never restore a previous SR into an updated build.
+    remove_only = cleanup and request["profile"] != SWAP and intent.get("ownership_required")
+    if not lab and not remove_only and _identity(target) != request["identity"]:
         raise ValueError("game changed since deployment")
     return intent, target, marker
 
 
-def restore(trial):
+def _owned(folder, intent, target, rel):
+    path = folder / (rel.name + ".owned.json")
+    if not intent.get("ownership_required"):
+        return False
+    return (path.is_file() and _load(path) == dict(id=folder.name, file_id=_file_id(target / rel),
+            digest=intent["files"][rel.as_posix()]["after"]))
+
+
+def restore(trial, *, remove_owned_proxy=False):
     folder = _safe(_runs() / _id(trial))
     result = _safe(folder / "restoration.json")
-    if result.exists() and _load(result)["status"] == "restored":
-        # Interrupted after durable restoration, before releasing the marker.
+    repeated = result.exists() and _load(result)["status"] == "restored"
+    if repeated:
         marker = folder / "pending.json" if _load(result)["lab"] else _marker()
-        if marker.exists() and _load(marker).get("id") == trial:
-            _active(folder)
-            marker.unlink()
-        return dict(_load(result), repeated=True)
-    intent, target, marker = _active(folder)
+        if not marker.exists() or _load(marker).get("id") != trial:
+            return dict(_load(result), repeated=True)
+    intent, target, marker = _active(folder, cleanup=True)
     if not intent["lab"]:
         _closed()
     profile = intent["request"]["profile"]
     slots = _slots(profile)
+    if remove_owned_proxy and profile == SWAP:
+        raise ValueError("proxy cleanup cannot restore SR")
     conflicts = []
-    leftovers = []
     for rel in slots:
         item = intent["files"][rel.as_posix()]
         if item["before"] != (assets.ORIGINAL if rel == SR else None):
             raise ValueError("invalid original digest")
         path = _safe(target / rel)
-        if _file(path) not in (item["before"], item["after"]):
+        actual = _file(path)
+        if actual != item["before"] and (repeated or actual != item["after"]
+                                         or not _owned(folder, intent, target, rel)):
             conflicts.append(rel.as_posix())
         stage = _stage(path, trial)
         if stage.exists():
-            if _file(stage) in (item["before"], item["after"]):
-                leftovers.append(stage)
-            else:
-                conflicts.append(stage.name)
+            # A stale same-content stage alone is not proof of ownership.
+            conflicts.append(stage.name)
+    if (remove_owned_proxy and conflicts and not repeated and PROXY.as_posix() not in conflicts
+            and _file(target / PROXY) == intent["files"][PROXY.as_posix()]["after"]
+            and _owned(folder, intent, target, PROXY)):
+        if not intent["lab"]:
+            _closed()
+        _safe(target / PROXY).unlink()
+        _note(folder, "removed only the owned proxy, unresolved files preserved")
     if not conflicts:
         _note(folder, "restore started")
-        for stage in leftovers:
-            stage.unlink()
         for rel in reversed(slots):
             item = intent["files"][rel.as_posix()]
             path = _safe(target / rel)
@@ -466,7 +532,7 @@ def restore(trial):
             observed = _file(path)
             if observed == item["before"]:
                 continue
-            if observed != item["after"]:
+            if observed != item["after"] or not _owned(folder, intent, target, rel):
                 raise ValueError("restore conflict")
             if rel == SR:
                 original = assets.checked(folder / "before" / rel.name, assets.ORIGINAL)
@@ -477,7 +543,10 @@ def restore(trial):
         conflicts = [rel.as_posix() for rel in slots
                      if _file(target / rel) != intent["files"][rel.as_posix()]["before"]]
     report = dict(id=trial, status="conflict" if conflicts else "restored", conflicts=conflicts,
-                  lab=intent["lab"], finished_ns=time.time_ns(), original_sr=_file(target / SR) == assets.ORIGINAL)
+                  lab=intent["lab"], finished_ns=time.time_ns(), original_sr=_file(target / SR) == assets.ORIGINAL,
+                  proxy_present=_file(target / PROXY) is not None, repeated=repeated)
+    if conflicts and report["proxy_present"]:
+        report["warning"] = "Proxy remains in game folder. Resolve conflict before launching."
     _save(result, report)
     _note(folder, str(report))
     if not conflicts:
@@ -485,7 +554,7 @@ def restore(trial):
     return report
 
 
-def review(path):
+def review(path, *, windows=None):
     """Summarize historical log evidence independently of submitted or displayed frames."""
     path = _safe(path)
     if path.suffix.lower() != ".log" or not 0 < path.stat().st_size <= 256 * 1024**2:
@@ -493,10 +562,19 @@ def review(path):
     loaded = created = successes = failures = 0
     overlay = ratio = resolution = first = last = level = None
     largest_gap = 0.0
+    coverage = [[0, None, None] for _ in (windows or [])]
+    stamps = []
+    for begin, end in windows or []:
+        base = time.localtime(begin)
+        stamps.append((base.tm_hour * 3600 + base.tm_min * 60 + base.tm_sec + begin % 1, end - begin))
     rcas = False
     flags = {b"Upscalers.Dx12Upscaler: dlss", b"Inputs.EnableDlssInputs: true",
              b"DLSS.Enabled: true", b"UpscaleRatio.UpscaleRatioOverrideEnabled: true",
              b"FrameGen.Enabled: false", b"CheckQuirks Game's Exe: " + EXE.encode()}
+    required = dict(flag.split(b": ", 1) for flag in flags)
+    monitored = set(required) | {b"Menu.OverlayMenu", b"UpscaleRatio.UpscaleRatioOverrideValue", b"CAS.Enabled"}
+    current, segments = {}, []
+    conflict = False
     digest = hashlib.sha256()
     limit = path.stat().st_size
     with path.open("rb") as log:
@@ -518,15 +596,28 @@ def review(path):
                 overlay = line.strip().endswith(b": true")
             if b"UpscaleRatio.UpscaleRatioOverrideValue:" in line:
                 ratio = line.rsplit(b":", 1)[-1].strip().decode("ascii")
-            if b"CAS.Enabled: true" in line:
-                rcas = True
-            if flags:
-                flags.discard(line.rpartition(b"] ")[-1].strip())
+            key, sep, value = line.rpartition(b"] ")[-1].strip().partition(b": ")
+            if sep and key in monitored:
+                if len(value) > 96:
+                    raise ValueError("invalid graphics setting")
+                if key in current and current[key] != value:
+                    conflict = True
+                current[key] = value
+                if key == b"CAS.Enabled":
+                    rcas = value == b"true"
             if b"IFeature::SetInitParameters Render Resolution:" in line:
                 dims = re.search(rb"Render Resolution: (\d+x\d+), Display Resolution (\d+x\d+)", line)
                 if dims:
-                    resolution = [v.decode("ascii") for v in dims.groups()]
+                    new_resolution = [v.decode("ascii") for v in dims.groups()]
+                    if resolution and resolution != new_resolution:
+                        conflict = True
+                    resolution = new_resolution
             if b"DLSSFeatureDx12::Init _CreateFeature result:" in line:
+                if len(segments) >= 4096:
+                    raise ValueError("too many initialization segments")
+                config = {k.decode(): v.decode("ascii", errors="replace") for k, v in current.items()}
+                segments.append(dict(config=config, resolution=resolution, successful_calls=0,
+                                     created=b"NVSDK_NGX_Result_Success" in line))
                 if b"NVSDK_NGX_Result_Success" in line:
                     created += 1
                 else:
@@ -538,12 +629,22 @@ def review(path):
                     continue
                 hour, minute, second = map(float, match.groups())
                 stamp = hour * 3600 + minute * 60 + second
+                for i, (origin, duration) in enumerate(stamps):
+                    offset = (stamp - origin) % 86400
+                    if 0 <= offset <= duration:
+                        entry = coverage[i]
+                        entry[0] += 1
+                        if entry[1] is None:
+                            entry[1] = offset
+                        entry[2] = offset
                 if first is None:
                     first = stamp
                 if last is not None:
                     largest_gap = max(largest_gap, (stamp - last) % 86400)
                 last = stamp
                 successes += 1
+                if segments:
+                    segments[-1]["successful_calls"] += 1
     if loaded != 1:
         raise ValueError("expected one OptiScaler 0.9.5 session")
     span = round((last - first) % 86400, 3) if successes else 0
@@ -554,9 +655,21 @@ def review(path):
         state = "sustained_calls"
     elif created:
         state = "initialized_only"
+    if conflict and not failures:
+        state = "configuration_unknown"
+    matched = all(current.get(k) == v for k, v in required.items())
+    confirmed = bool(segments) and all(
+        section["created"] and section["successful_calls"] and section["resolution"]
+        and all(section["config"].get(k.decode()) == v.decode() for k, v in required.items())
+        for section in segments)
     return dict(version=VERSION, sha256=digest.hexdigest(), state=state, overlay=overlay, ratio=ratio,
                 resolution=resolution, rcas_configured=rcas, dlss_creations=created,
-                expected_dlss_config=not flags,
+                expected_dlss_config=matched and confirmed and not conflict,
+                config_conflict=conflict, segments=segments,
+                window_coverage=[bool(count >= 2 and start <= 2 and end - begin - stop <= 2)
+                                 for (count, start, stop), (begin, end) in zip(coverage, windows or [])],
+                last_call_age_at_end_s=[round(duration - stop, 3) if stop is not None else None
+                                        for (_, _, stop), (_, duration) in zip(coverage, stamps)],
                 successful_calls=successes if successes or level in (0, 1) else None,
                 failures=failures, call_span_s=span if successes else None,
                 max_call_gap_s=round(largest_gap, 4) if successes > 1 else None,
@@ -594,6 +707,17 @@ def verify(trial, record=None):
     sr = target / SR
     loaded = sr in modules and (profile == SWAP or target / PROXY in modules)
     reasons = [] if loaded else ["missing_expected_module"]
+    windows = []
+    if record:
+        from uo.settings import _ns
+        obs = _rounds(record)
+        if (obs["target"]["pid"] != identity.pid or obs["target"]["created_ns"] != identity.created_ns
+                or obs["target"]["exe"].casefold() != EXE.casefold()):
+            raise ValueError("observation belongs to another process")
+        if profile != SWAP:
+            for r in obs["runs"]:
+                if r.get("started") and r.get("finished"):
+                    windows.append((_ns(r["started"]) / 1e9, _ns(r["finished"]) / 1e9))
     out = dict(id=trial, profile=profile, pid=identity.pid, created_ns=identity.created_ns,
                modules_match=loaded, quality="unknown", benefit="unknown", reasons=reasons)
     if profile == SWAP:
@@ -605,7 +729,9 @@ def verify(trial, record=None):
             reasons.append("original_sr_changed")
         log = _safe(folder / "OptiScaler.log")
         if log.exists() and log.stat().st_mtime_ns >= identity.created_ns:
-            info = out["log"] = review(log)
+            info = out["log"] = review(log, windows=windows)
+            if record and (len(windows) != len(obs["runs"]) or not all(info["window_coverage"])):
+                reasons.append("log_not_covering_capture")
             if (info["state"] != "sustained_calls" or info["ratio"] != PROFILES[profile]
                     or not info["expected_dlss_config"] or not info["overlay"] or not info["resolution"]):
                 reasons.append("unconfirmed_dlss_path")
@@ -617,12 +743,19 @@ def verify(trial, record=None):
         else:
             reasons.append("missing_or_stale_log")
     if record:
-        obs = _rounds(record)
-        if (obs["target"]["pid"] != identity.pid or obs["target"]["created_ns"] != identity.created_ns
-                or obs["target"]["exe"].casefold() != EXE.casefold()):
-            raise ValueError("observation belongs to another process")
         out["record"] = record
-        out["submitted_fps"] = [r["metrics"]["submitted"]["values"]["avg_fps"] for r in obs["runs"]]
+        conditions = []
+        if scene_label(obs.get("scene", "")) == "unspecified":
+            conditions.append("unknown_scene")
+        if any(r.get("arm") not in ("-", "A") for r in obs["runs"]):
+            conditions.append("mixed_conditions")
+        reasons.extend(conditions)
+        out["conditions"] = "unverified" if conditions else "same_reported_scene"
+        if not conditions:
+            out["submitted_fps"] = [r["metrics"]["submitted"]["values"]["avg_fps"] for r in obs["runs"]]
+        if (len({r.get("chain") for r in obs["runs"]}) != 1
+                or obs["runs"][0].get("chain") == "unreported"):
+            reasons.append("unverified_chain")
         if len(obs["runs"]) < 2 or any(not r["metrics"]["submitted"]["valid"]
                                         or r["metrics"]["submitted"]["missing"] for r in obs["runs"]):
             reasons.append("incomplete_frame_evidence")
@@ -653,9 +786,75 @@ def report(trial):
                 state["status"] = data["status"]
             if "original_sr" in data:
                 state["original_sr"] = data["original_sr"]
+                state.update(conflicts=data.get("conflicts", []), proxy_present=data.get("proxy_present"))
     for path in sorted(folder.glob("runtime-*.json")):
-        state["runtime"] = _load(path)["status"]
+        check = _load(path)
+        if check["id"] != trial:
+            raise ValueError("wrong runtime record")
+        state.update(runtime=check["status"], reasons=check.get("reasons", []),
+                     conditions=check.get("conditions", "unknown"), modules_match=check.get("modules_match"),
+                     submitted_fps=check.get("submitted_fps", []))
+        log = check.get("log", {})
+        state["evidence"] = {k: log[k] for k in ("state", "successful_calls", "failures",
+                             "window_coverage", "call_span_s", "config_conflict") if k in log}
     return state
+
+
+def _restored_lab(folder):
+    if _safe(folder / "pending.json").exists():
+        return False
+    for name, expected in (("intent", None), ("lab", "lab_passed"), ("restoration", "restored")):
+        data = _load(folder / f"{name}.json")
+        if data.get("lab") is not True or data.get("id") != folder.name:
+            return False
+        if expected is not None and data.get("status") != expected:
+            return False
+        if name == "intent" and (data["request"]["kind"] != "graphics"
+                                 or data["request"]["original_sr"] != assets.ORIGINAL):
+            return False
+        if name == "intent":
+            archive = _safe(bench.WORKSPACE.resolve() / data["backup"])
+            expected = bench.WORKSPACE.resolve() / ".local/um/backups" / f"graphics-{folder.name}"
+            if (archive.parent != expected or archive.suffix != ".zip" or not archive.is_file()
+                    or archive.stat().st_size == 0):
+                return False
+    return True
+
+
+def cleanup_labs(*, apply=False):
+    """Only remove redundant SR work copies. Never follow a path supplied by a report."""
+    copies, originals, skipped = [], [], []
+    for path in sorted(_runs().glob("*/lab.json")):
+        folder = path.parent
+        if not re.fullmatch("[0-9a-f]{32}", folder.name):
+            continue
+        try:
+            if not _restored_lab(folder):
+                skipped.append(folder.name)
+                continue
+            before = _safe(folder / "before" / SR.name)
+            if _file(before) == assets.ORIGINAL:
+                originals.append(before)
+            work = _safe(folder / "copy" / SR)
+            if _file(work) == assets.ORIGINAL:
+                copies.append((folder, work, _file_id(work)))
+            elif work.exists():
+                skipped.append(folder.name)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            skipped.append(folder.name)
+    # Without a verified snapshot retain one complete lab as the reference.
+    anchor = originals[0] if originals else copies.pop(0)[1] if copies else None
+    result = dict(applied=apply, bytes=0, trials=[], skipped=skipped)
+    for folder, work, identity in copies:
+        if (not _restored_lab(folder) or _file_id(work) != identity or _file(work) != assets.ORIGINAL
+                or _file(anchor) != assets.ORIGINAL):
+            raise ValueError("lab files changed, repeat the preview")
+        size = work.stat().st_size
+        if apply:
+            _safe(work).unlink()
+        result["bytes"] += size
+        result["trials"].append(folder.name)
+    return result
 
 
 def command(args):
@@ -682,7 +881,9 @@ def command(args):
             elif action == "verify":
                 result = verify(args.trial, args.record)
             elif action == "restore":
-                result = restore(args.trial)
+                result = restore(args.trial, remove_owned_proxy=args.remove_owned_proxy)
+            elif action == "cleanup":
+                result = cleanup_labs(apply=args.apply)
             elif action == "status":
                 result = status()
             else:
@@ -700,6 +901,8 @@ def register(sub):
     actions = p.add_subparsers(dest="action", required=True)
     actions.add_parser("catalog")
     actions.add_parser("status")
+    cleanup = actions.add_parser("cleanup", help="preview duplicate SR copies in restored labs")
+    cleanup.add_argument("--apply", action="store_true", help="remove verified redundant work copies")
     prepare = actions.add_parser("prepare")
     prepare.add_argument("--archive", type=Path)
     prepare.add_argument("--sr", type=Path)
@@ -710,10 +913,13 @@ def register(sub):
             item.add_argument("profile", choices=PROFILES)
         if name == "apply":
             item.add_argument("--offline", action="store_true", required=True)
-            item.add_argument("--approve", required=True, help="fingerprint of explicitly authorized plan")
+            item.add_argument("--approve", required=True, help="one-use fingerprint from the approved plan (10 min)")
     actions.add_parser("review").add_argument("log", help="relative to runs/")
     live = actions.add_parser("verify")
     live.add_argument("trial")
     live.add_argument("--record", help="timed observation ID from the same process")
-    actions.add_parser("restore").add_argument("trial")
+    recovery = actions.add_parser("restore")
+    recovery.add_argument("trial")
+    recovery.add_argument("--remove-owned-proxy", action="store_true",
+                          help="also remove our unchanged proxy when a configuration conflict remains")
     p.set_defaults(func=command)

@@ -15,6 +15,8 @@ Games you play (PC, emulated, console and cloud settings) and games you make (an
 
 ## Workspace edition
 
+Workspace release **0.2.0** · [Source and support](https://github.com/crused-fall/universal-optimizer)
+
 Based on [GameRipper665/universal-optimizer](https://github.com/GameRipper665/universal-optimizer).
 On Windows x64, run `.\bin\setup.cmd` in this checkout, then `.\bin\uo.cmd --help`.
 See [local setup and safety checks](INSTALL.md). Use `.\bin\uo.cmd` and `.\bin\um.cmd` for
@@ -22,6 +24,8 @@ the `uo` and `um` examples below. Live benchmarks default to CPU and memory. Fra
 an imported CSV or an explicitly selected and verified PresentMon. Use a fresh filename under `runs/`.
 
 开发与集成请参阅 [核心架构 V1.0](ARCHITECTURE.md)，其中区分现有功能、接口设计与验收范围。
+
+运行新版本前可查阅 [P1 至 P4 修复、权限和测量说明](docs/repairs.md)。
 
 ## 第一阶段 · 离线实验
 
@@ -149,17 +153,23 @@ my-godot-game  (source project)
     4. Guide: skills/optimize-game-code/references/engine-projects.md + .../languages.md
 ```
 
-Then `uo bench` measures a running game, and `uo compare` says what actually changed:
+Use a new name for each benchmark. Keep local results under `runs/`. Repeat the PresentMon command with `runs/base2.json` for a second comparable sample.
 
-```text
-$ uo bench Game.exe --seconds 60 -o before.json
-$ uo bench Game.exe --seconds 60 -o after.json
-$ uo compare before.json after.json
+```powershell
+# CPU and memory only
+.\bin\uo.cmd bench Game.exe -o runs/cpu.json
+# CPU and frame times with the pinned Windows collector
+.\bin\uo.cmd bench Game.exe --presentmon .local/tools/PresentMon-2.6.1-x64.exe --presentmon-sha256 809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a --strict -o runs/base1.json
+# Import an existing CSV
+.\bin\uo.cmd bench --from-csv runs/capture.csv -o runs/import.json
+# Timed submissions, two independent rounds with separate raw data
+.\bin\uo.cmd record Game.exe --seconds 60 --rounds 2 --scene gameplay
+.\bin\uo.cmd compare runs/base1.json runs/base2.json
 ```
 
-These commands measure CPU load, the busiest thread and memory. With [frame capture](INSTALL.md#benchmarks),
+`bench` on a live process measures CPU load, busiest thread and memory. With [frame capture](INSTALL.md#benchmarks),
 reports also include average FPS, 1% and 0.1% lows, p99 frame time, stutters per minute and an estimate
-of the limiting component. Changes under 3% are marked as noise.
+of the limiting component. Changes up to and including 3% are marked as noise. Resource changes are descriptive.
 
 ## Try asking
 
@@ -213,9 +223,10 @@ machine, changes one thing, and keeps it only if it measurably helped.
 <details>
 <summary><b>Does it cost anything?</b></summary>
 
-The toolkit is free and MIT-licensed, and so are PresentMon, DXVK and the other tools it uses. You only pay for
-your own AI agent. A few tools the guides mention are paid (Lossless Scaling, Superluminal, dotTrace), and
-they're marked as paid.
+Universal Optimizer uses the [MIT license](LICENSE). Other software retains its own terms, including
+[psutil](https://github.com/giampaolo/psutil/blob/master/LICENSE), [Pillow](https://github.com/python-pillow/Pillow/blob/main/LICENSE),
+[NumPy](https://github.com/numpy/numpy/blob/main/LICENSE.txt), [OptiScaler](https://github.com/optiscaler/OptiScaler)
+and [NVIDIA DLSS](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt). Check each license before redistributing any tool or binary.
 </details>
 
 ## CLI reference
@@ -227,8 +238,8 @@ they're marked as paid.
 |---|---|
 | `uo plan "<game>"` | Engine, graphics APIs, 32-bit exes without Large Address Aware, shipped DLSS/FSR/XeSS DLLs, installed wrappers and injectors, anti-cheat, emulators, CPU → the levers to try, in order, and the guide to read |
 | `uo plan <project folder>` | For source you develop: the kind of project, languages by file count, and the code guide |
-| `uo bench <pid\|exe> -o run.json` | Frame times (PresentMon), avg / 1% / 0.1% lows, p99, stutters/min, GPU- vs CPU-bound, CPU use, busiest thread, working set and private bytes |
-| `uo compare a.json b.json` | Before/after table; changes under 3% are marked as noise |
+| `.\bin\uo.cmd bench Game.exe -o runs/cpu.json` | CPU and memory. For frames, use the verified collector or import a CSV as shown above. |
+| `.\bin\uo.cmd compare runs/base1.json runs/base2.json` | Before/after table with a 3% inclusive noise band |
 | `uo proc <pid> --priority --affinity` | Priority and CPU affinity (hybrid Intel, dual-CCD X3D) |
 | `um ...` | universal-modder's CLI from the same install: `backup`, `win`, `kb`, `scan` |
 </details>

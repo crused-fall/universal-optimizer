@@ -34,7 +34,18 @@ $result.runs | Select-Object id,arm,@{n='FPS';e={$_.metrics.displayed.values.avg
 
 ## 输入契约
 
-[records.py](../uo/records.py) 定义 JSON 类型、校验与读写规则。UTF-8，版本字段 `version` 为整数 1，文档类型 `kind` 为 `plan` 或 `experiment`。输入保留扩展字段，重复键、未支持版本及非有限数字会被拒绝。未知目标约束阻止收益判定，变更对象只接受一个字段的三项描述。
+[records.py](../uo/records.py) 定义 JSON 类型、校验与读写规则。UTF-8，版本字段 `version` 为整数 1，版本化入口支持下表中的四种文档。输入保留扩展字段，重复键、未支持版本及非有限数字会被拒绝。未知目标约束阻止收益判定，变更对象只接受一个字段的三项描述。
+
+| kind 与文件 | 用途 | 重放及查询 |
+|---|---|---|
+| `series` · series.json | 玩家确认的方案模板 | `record --series` 采集，尚无结果时 MCP 只显示计划状态 |
+| `observation` · observation.json | 已完成、失败、取消或进行中的采集 | `decision analyze` 复算完整观测，`uo_get_results` 也能读取部分状态和脱敏原因 |
+| `plan` · plan.json | 离线输入或采集时绑定的实验方案 | `experiment` 独立回放，`uo_run_experiment` 通过采集 ID 严格回放 |
+| `experiment` · experiment.json | 判定、配对与恢复记录 | `uo_get_results` 可读独立实验摘要，重新计算需提供配套方案与原始记录 |
+
+上述 CLI 在 Windows 使用 `.\bin\uo.cmd`，MCP 通过工作区记录 ID 查询。画质评审、设置及图形意图由各自模块解析，不直接作为实验方案。一般统计与新观测的 P99 取排序后第 `ceil(0.99 × N)` 项，首项编号为 1。旧观察记录缺少 `p99_method` 时沿用旧索引校验。
+
+`experiment --strict` 对未完成或证据不足的实验在保存报告后返回退出码 2。明确回退仍是有效判定。`bench --strict` 要求有效帧和完整进程采样。无效输入返回非零退出码。一般对比仅在变化绝对值超过 3% 时显示好坏，资源使用变化只报告方向。不同来源或场景的比较显示警告。
 
 | 字段 | 含义 |
 |---|---|

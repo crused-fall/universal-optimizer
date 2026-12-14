@@ -37,9 +37,20 @@ $game = 'D:\SteamLibrary\steamapps\common\Expedition 33'
 ```
 
 - `prepare` 校验[固定摘要](../uo/graphics_assets.py)，用系统 tar 从已核对的 7z 仅读取主库和模板。超分库须匹配 NVIDIA 发布文件的 SHA-256、Git blob、Windows 签名和文件版本。资源写入 `.local/tools/graphics-v1/`，校验失败时不覆盖。未捆绑任何二进制。
-- `inspect` 只读检测。`plan` 把构建、游戏目录、变更文件、模板内容和资源摘要绑定到方案指纹。指纹供本地操作者复核，不授予权限。
+- `inspect` 只读检测。`plan` 把构建、游戏目录、变更文件、模板内容和资源摘要绑定到固定摘要 `plan_sha256`。`fingerprint` 为 10 分钟单次票据，消费后要重新生成。操作前仍须核实授权。
 - `lab` 在 `runs/<ID>/copy/` 模拟必要目录，只复制原版超分库。先备份、写入和读回，再自动恢复。成功时 `lab.json` 中有 `status=lab_passed`、`runtime=not_run`。每轮保留副本和凭据。可用 `graphics status` 检查中断。
 - `review` 输入相对 `runs/` 的单次 0.9.5 正式版日志。持续调用要求 DLSS 创建成功、至少 100 次成功调用、跨度 10 秒到 6 小时、最大间断不超过 2 秒且没有记录到相关失败。阈值用于筛查。信息级日志缺少逐次数据时返回 null。记录到成功调用也可能随后冻结。
+
+## 副本空间与清理
+
+`graphics inspect` 显示各方案的工作区预计峰值字节数。启动副本试验前会复核磁盘剩余空间，实际压缩率和文件系统开销可能不同。
+
+```powershell
+.\bin\uo.cmd graphics cleanup
+.\bin\uo.cmd graphics cleanup --apply
+```
+
+第一条命令列出可回收字节数、试验 ID 及跳过项。第二条只删除已通过并完成恢复的试验目录中重复的 `copy` 原版 SR。每次核对摘要、文件身份和其他完好副本，保留 `before`、备份 ZIP、原始配置、报告及待恢复试验。配置冲突、已改动或缺少备份的试验需要单独核查。
 
 ## 获得独立授权后的实机流程
 
@@ -50,7 +61,7 @@ $game = 'D:\SteamLibrary\steamapps\common\Expedition 33'
 3. 只在保持相同版本、路线、供电和设置时按[配对实验](experiment.md)比较。用[画质工具](decision.md)和玩家运动观察核对锐度、重影和闪烁。调试日志有额外开销。不能用日志调用数推算显示 FPS 或插帧前帧率。
 
 ```powershell
-.\bin\uo.cmd graphics apply $game opti58 --offline --approve '已授权方案指纹'
+.\bin\uo.cmd graphics apply $game opti58 --offline --approve '已批准的单次票据'
 .\bin\uo.cmd graphics verify '图形试验ID' --record '同一进程的采集ID'
 .\bin\uo.cmd graphics restore '图形试验ID'
 .\bin\uo.cmd graphics status
@@ -58,7 +69,7 @@ $game = 'D:\SteamLibrary\steamapps\common\Expedition 33'
 
 `verify` 检查进程路径、PID、创建时间、文件摘要、已加载模块路径和同进程采集记录。OptiScaler 还需新日志、匹配的 DLSS 设置和输入尺寸。证据完整时只报告 `dlss_calls_observed` 或 `library_loaded`。RCAS 配置无法证明锐化着色器真正执行，换库无法独立确认驱动使用的模型。证据不足保留 `insufficient_evidence`，不会自动保留任何改动。
 
-`intent.json` 记录涉及的文件、写入前后摘要及 `.local/um/backups/` 内的 ZIP。收据、恢复结果、运行时报告和 `OPTLOG.md` 归入同一个试验目录。中断后先看 `status`，再按 ID 恢复。仅当文件仍为本次写入值或原值时处理。遇到第三方修改则保留待恢复标记，先比对备份和当前文件。不要直接删除标记或覆盖他人修改。重复恢复不重新写入。MCP 仅通过 `uo_graphics_catalog`、`uo_get_capabilities`、`uo_get_results` 和 `uo_recovery_status` 查询。
+`intent.json` 记录涉及的文件、写入前后摘要及 `.local/um/backups/` 内的 ZIP。收据、恢复结果、运行时报告和 `OPTLOG.md` 归入同一个试验目录。中断后先看 `status`，再按 ID 恢复。只处理原值或同时匹配本次文件身份、成功写入记录和内容摘要的文件。游戏已更新时仅可清除原目录内可确认归属的新增文件，禁止将旧 SR 写入新构建。遇到第三方修改则保留待恢复标记，先比对备份和当前文件。不要直接删除标记或覆盖他人修改。如果 INI 冲突导致代理仍在，先保持游戏关闭。另获针对性许可后可运行 `graphics restore <ID> --remove-owned-proxy`，仅移除能证明归属的代理，保留改过的 INI 与冲突状态。旧记录缺少归属证明时需人工比对。中断后只要待恢复标记仍在，重试就会再核对文件。MCP 仅通过 `uo_graphics_catalog`、`uo_get_capabilities`、`uo_get_results` 和 `uo_recovery_status` 查询。
 
 ## 选型及证据
 

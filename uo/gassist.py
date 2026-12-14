@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from uo import bench
+from uo.resources import resource
 from uo.records import dumps
 from uo.settings import _id, _safe
 
@@ -78,7 +79,7 @@ def plugin_test(run_id):
     from uo.decision import analyze
     root = bench.WORKSPACE.resolve()
     expected = analyze(_id(run_id))
-    plugin = _safe(root / "integrations/gassist/plugin.py")
+    plugin = resource("integrations/gassist/plugin.py")
     out = _safe(root / ".local/tmp")
     out.mkdir(exist_ok=True, parents=True)
     ops = [("initialize", {"engine_version": "workspace-test"}), ("ping", {"timestamp": 42}),
@@ -86,7 +87,7 @@ def plugin_test(run_id):
            ("shutdown", {})]
     payload = b"".join(_frame(dict(jsonrpc="2.0", method=m, params=p, id=i))
                        for i, (m, p) in enumerate(ops, 1))
-    proc = subprocess.run([sys.executable, "-I", "-B", str(plugin)], cwd=out,
+    proc = subprocess.run([sys.executable, "-I", "-B", str(plugin)], cwd=root,
                           input=payload, capture_output=True, timeout=45, check=True,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     messages = list(_messages(proc.stdout))
@@ -106,7 +107,7 @@ def plugin_test(run_id):
 def command(args):
     try:
         if args.action == "prepare-sdk":
-            script = _safe(bench.WORKSPACE.resolve() / "integrations/gassist/fetch_sdk.py")
+            script = resource("integrations/gassist/fetch_sdk.py")
             print(runpy.run_path(str(script))["prepare"](True))
             return
         out = asyncio.run(asyncio.wait_for(probe(), 30)) if args.action == "probe" else plugin_test(args.id)
